@@ -842,6 +842,9 @@ button.qa { background: none; cursor: pointer; }
 }
 .fi-sm:focus { outline: none; border-color: var(--accent); }
 .fi-sm::placeholder { opacity: .35; }
+/* Model ids are long. The old 140px field truncated them, and the suggestion
+   popup drawn for a datalist was clipped by #pnl-prompt's overflow. */
+#llmModel { width: min(420px, 100%); max-width: 100%; }
 
 /* ── chat / prompt panel ─────────────────────────────────────── */
 #panels:has(#pnl-prompt.on) {
@@ -1447,6 +1450,8 @@ details.sub-det[open] .sub-sum::before { content: '\25BE  '; }
 .cfg-src.default  { color: var(--dim); }
 .cfg-ctl { flex-shrink: 0; }
 .cfg-ctl input { width: 104px; text-align: right; }
+.cfg-ctl input[type="checkbox"] { width: auto; height: 16px; text-align: left;
+  accent-color: var(--accent); cursor: pointer; margin-top: 4px; }
 .cfg-ctl input:disabled { opacity: .5; cursor: not-allowed; }
 
 /* ── tech intel ──────────────────────────────────────────────────── */
@@ -2742,9 +2747,12 @@ ROE: No destructive actions. C2 callbacks limited to business hours. Notify clie
             </div>
             <div class="fi-row">
               <label for="llmModel">MODEL</label>
-              <input id="llmModel" class="fi-sm" type="text" placeholder="Qwen/Qwen3.8-27B-FP8"
-                style="width:140px;" oninput="saveLlmCfg()" list="model-list">
-              <datalist id="model-list"></datalist>
+              <select id="llmModel" class="fi-sm" onchange="llmModelPicked()"></select>
+              <input id="llmModelCustom" class="fi-sm" type="text" placeholder="model id"
+                style="width:220px; display:none;" autocomplete="off"
+                aria-label="Custom model id"
+                onkeydown="if(event.key==='Enter'){ event.preventDefault(); llmModelCustomCommit(); }"
+                onblur="llmModelCustomCommit()">
             </div>
             <button class="btn" onclick="fetchModels()" title="Fetch available models from endpoint">List models</button>
             <!-- WF10 and WF12 both send think:False to this same model and document
@@ -3405,7 +3413,20 @@ function renderConfig(isAdmin) {
   document.getElementById('cfg-body').innerHTML = groups.map(g => `
     <div class="cfg-group">
       <div class="cfg-ghdr">${cfgEsc(g.name)}</div>
-      ${g.rows.map(r => `
+      ${g.rows.map(r => {
+        const toggle = r.lo === 0 && r.hi === 1;
+        const range = toggle
+          ? (r.default ? 'Default on.' : 'Default off.')
+          : `Default ${r.default}, allowed ${r.lo}–${r.hi}.`;
+        const ctl = toggle
+          ? `<input type="checkbox" id="cfg-${cfgEsc(r.name)}"
+                    ${Number(r.value) ? 'checked' : ''}
+                    ${isAdmin ? '' : 'disabled'}
+                    aria-label="${cfgEsc(r.label)}">`
+          : `<input class="fi-sm" type="number" id="cfg-${cfgEsc(r.name)}"
+                    value="${r.value}" min="${r.lo}" max="${r.hi}"
+                    ${isAdmin ? '' : 'disabled'}>`;
+        return `
         <div class="cfg-row">
           <div>
             <div class="cfg-lbl">${cfgEsc(r.label)}<span
@@ -3413,14 +3434,11 @@ function renderConfig(isAdmin) {
                  title="${r.source === 'override' ? 'Set from this panel'
                         : r.source === 'env' ? 'Pinned in .env for this deployment'
                         : 'Built-in default'}">${cfgEsc(r.source)}</span></div>
-            <div class="cfg-help">${cfgEsc(r.help)} Default ${r.default}, allowed ${r.lo}–${r.hi}.</div>
+            <div class="cfg-help">${cfgEsc(r.help)} ${range}</div>
           </div>
-          <div class="cfg-ctl">
-            <input class="fi-sm" type="number" id="cfg-${cfgEsc(r.name)}"
-                   value="${r.value}" min="${r.lo}" max="${r.hi}"
-                   ${isAdmin ? '' : 'disabled'}>
-          </div>
-        </div>`).join('')}
+          <div class="cfg-ctl">${ctl}</div>
+        </div>`;
+      }).join('')}
     </div>`).join('');
   document.getElementById('cfg-save').style.display = isAdmin ? '' : 'none';
   document.getElementById('cfg-note').textContent = isAdmin
@@ -3436,7 +3454,9 @@ async function saveConfig() {
     const values = {};
     for (const r of CFG_ROWS) {
       const el = document.getElementById('cfg-' + r.name);
-      if (el) values[r.name] = el.value.trim();   // '' clears the override
+      if (!el) continue;
+      if (el.type === 'checkbox') values[r.name] = el.checked ? '1' : '0';
+      else values[r.name] = el.value.trim();   // '' clears the override
     }
     const d = await fetchJson(apiUrl('settings'), {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -3473,7 +3493,8 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('llmEndpoint').value = localStorage.getItem('s.llmEndpoint') || gatewayUrl('chat');
   document.getElementById('llmKey').value    = sessionStorage.getItem('s.llmKey')   || '';
   migrateLlmModel();
-  document.getElementById('llmModel').value  = localStorage.getItem('s.llmModel')    || SPOTTER_UI_MODEL;
+  llmModelOptions(localStorage.getItem('s.llmModel') || SPOTTER_UI_MODEL);
+  fetchModels(true);
   // Only an explicit '0' turns reasoning off — an operator who has never touched
   // the control gets the behaviour every turn had before it existed.
   document.getElementById('llmThink').checked = localStorage.getItem('s.llmThink') !== '0';
@@ -4956,6 +4977,23 @@ function infraSummariseResolvers(list) {
   return `${arr.slice(0, 2).join(', ')} +${arr.length - 2} more`;
 }
 
+/* Boot paints this form before syncCampaignsOnBoot knows which campaign the
+   login landed on, and Activate / create / delete all re-render through
+   refreshScopedViews() without opening the Infrastructure tab. The webhook
+   envelope already reads the saved profile; the fields the operator edits do
+   not, until this runs. Same-campaign refreshes (objectives saved, sketch
+   provisioned) must leave an unsaved edit on screen. Tor is not restarted. */
+let _infraFormCampId = null;
+let _infraFormLoaded = false;
+let _infraLoadGen = 0;
+
+function infraReloadForActiveCampaign() {
+  const newId = (getActiveCamp() || {}).id || null;
+  if (_infraFormLoaded && newId === _infraFormCampId) return;
+  infraLoadForm({ resetSecrets: true });
+  infraLoadKeys().catch(() => {});
+}
+
 /* resetSecrets: the SSH password and key passphrase are never sourced from the
    saved profile — they exist only in this page session's DOM. This function is
    ALSO the sw('infra') tab-open handler, so blanking them unconditionally wiped
@@ -4965,9 +5003,16 @@ function infraSummariseResolvers(list) {
    failed" with Stop greyed out, which reads as a dead tunnel rather than a
    missing header. The token now comes from nginx and the field is gone, but the
    same wipe still applied to the two SSH secrets. Cleared on the initial page
-   load only (that call passes true), where the blanking guards against a
-   password manager prefilling the fields. */
+   load (password-manager prefill) and when the active campaign changes — a
+   typed secret belongs to the campaign that was on screen. sw('infra') passes
+   false, so a tab round-trip keeps a passphrase already typed for the campaign
+   that is still active. */
 function infraLoadForm({ resetSecrets = false } = {}) {
+  // A catalogue restore from an earlier load must not land after this one.
+  // Login sync can paint the form twice before the first countries fetch returns.
+  const gen = ++_infraLoadGen;
+  _infraFormLoaded = true;
+  _infraFormCampId = (getActiveCamp() || {}).id || null;
   const c = getInfraConfig();
   const setV = (id, v) => {
     const e = document.getElementById(id);
@@ -5016,6 +5061,7 @@ function infraLoadForm({ resetSecrets = false } = {}) {
   // catalogue comes off the sidecar — so the restore rides the same promise.
   infraEnsureCountries()
     .then(() => {
+      if (gen !== _infraLoadGen) return;
       infraCcSetSelection('infra-tor-entry', c.torEntryCountries);
       infraCcSetSelection('infra-tor-exit',  c.torExitCountries);
       infraCcChanged();
@@ -5113,12 +5159,24 @@ const INFRA_CC_FALLBACK = [
 let _infraCountries = null;
 let _infraCountriesPromise = null;
 
+/* The sidecar catalogue and the fallback are ordered by ISO code. Operators
+   scan the multi-select by the country name printed on each option. */
+function infraSortCountries(list) {
+  return (list || []).slice().sort((a, b) => {
+    const an = String(a.name || a.code || '');
+    const bn = String(b.name || b.code || '');
+    const byName = an.localeCompare(bn, 'en', { sensitivity: 'base' });
+    if (byName) return byName;
+    return String(a.code || '').localeCompare(String(b.code || ''));
+  });
+}
+
 function infraPopulateCountrySelect(id, list) {
   const el = document.getElementById(id);
   if (!el) return;
   const keep = new Set(infraCcSelected(id));
   el.innerHTML = '';
-  list.forEach(c => {
+  infraSortCountries(list).forEach(c => {
     const o = document.createElement('option');
     o.value = c.code;
     o.textContent = `${c.name} (${c.code.toUpperCase()})`;
@@ -5342,6 +5400,12 @@ function infraRenderEgress(data) {
   bits.push(place || 'geo unavailable from ' + (data.source || 'the egress source'));
   if (g.asn || g.org) bits.push([g.asn, g.org].filter(Boolean).join(' '));
   bits.push('via ' + (data.via || 'direct'));
+  if (data.geo_disagreement) {
+    bits.push('country from Tor geoip (the lookup source disagreed)');
+  }
+  if (data.exit_outside_pin) {
+    bits.unshift(data.pin_error || 'exit is outside the pinned ExitNodes');
+  }
   if (data.user_agent) {
     bits.push('UA ' + (data.user_agent.length > 40 ? data.user_agent.slice(0, 40) + '…' : data.user_agent));
   }
@@ -5349,9 +5413,15 @@ function infraRenderEgress(data) {
 
   // Direct egress is reported amber, not green: during an engagement it is
   // usually a mistake, and a green bar is exactly how it goes unnoticed.
-  infraSetEgress(data.proxied ? 'ok' : 'warn',
-    'EGRESS ' + data.ip + (data.proxied ? '' : '  (DIRECT)'),
-    bits.join(' · '));
+  // An exit Tor's own geoip places outside the pinned ExitNodes is an error
+  // even though a proxy was used — a green bar there is the same kind of miss.
+  let level = data.proxied ? 'ok' : 'warn';
+  let headline = 'EGRESS ' + data.ip + (data.proxied ? '' : '  (DIRECT)');
+  if (data.exit_outside_pin) {
+    level = 'err';
+    headline = 'EGRESS ' + data.ip + '  (OUTSIDE PIN)';
+  }
+  infraSetEgress(level, headline, bits.join(' · '));
 }
 
 async function infraRefreshEgress(silent = false) {
@@ -7075,7 +7145,7 @@ async function doIngest() {
         data = await fetchJson(apiUrl('upload'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ staged_id: stagedId, filename: pendingFile.name, context: ctx }),
+          body: JSON.stringify(withInfraPayload({ staged_id: stagedId, filename: pendingFile.name, context: ctx })),
         });
       } else {
         // Files at or under 32 MB stay on one JSON POST so a sidecar outage
@@ -7085,7 +7155,7 @@ async function doIngest() {
         data = await fetchJson(apiUrl('upload'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ zip_b64: b64, filename: pendingFile.name, context: ctx }),
+          body: JSON.stringify(withInfraPayload({ zip_b64: b64, filename: pendingFile.name, context: ctx })),
         });
       }
     } else {
@@ -7097,7 +7167,7 @@ async function doIngest() {
 
       data = await fetchJson(apiUrl('upload'), {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({ text, filename:'paste.txt', context: ctx })
+        body: JSON.stringify(withInfraPayload({ text, filename:'paste.txt', context: ctx }))
       });
     }
 
@@ -7560,6 +7630,7 @@ function safeUrl(u) {
 }
 
 function renderCard(d) {
+  _revokeAvatarBlobs();
   _lastDossier = d;
   _ovfClear('dsr');
   const id  = d.identity     || {};
@@ -7600,11 +7671,12 @@ function renderCard(d) {
   const _eyeSvg = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" stroke="currentColor" stroke-width="1.6"/><circle cx="12" cy="12" r="2.6" fill="currentColor"/></svg>`;
   let avHtml;
   if (_hasPhoto) {
-    // Photo is drawn pixelated (mosaic) onto a canvas by default; the clear <img>
-    // is loaded but hidden until the operator clicks to reveal it.
+    // The clear image stays empty until _loadProxiedAvatar fills it from a
+    // blob. Putting the remote URL in src would fetch Gravatar or LinkedIn
+    // from this browser, outside the campaign proxy.
     avHtml = `<div class="av-wrap av-has-photo" id="${_avId}" onclick="toggleAvatarReveal('${_avId}')" title="Click to reveal / obfuscate photo">`
       + `<div class="av-back-blank">${esc(inits)}</div>`
-      + `<img class="av-clear" src="${esc(_photo.url)}" alt="${esc(id.name||'')}" referrerpolicy="no-referrer" onload="_pixelateAvatar(this)" onerror="_avatarImgError(this)">`
+      + `<img class="av-clear" alt="${esc(id.name||'')}" referrerpolicy="no-referrer">`
       + `<canvas class="av-pixel" width="50" height="50" aria-hidden="true"></canvas>`
       + `<span class="av-hint">${_eyeSvg}<span>REVEAL</span></span>`
       + `<span class="av-src-label">${esc(_photo.src)}</span>`
@@ -7951,6 +8023,7 @@ function renderCard(d) {
   </div>`;
 
   document.getElementById('dres').innerHTML = h;
+  if (_photo) _loadProxiedAvatar(_photo.url);
 
   // Auto-poll while Flare enrichment is pending
   _clearFlarePoll();
@@ -9574,8 +9647,8 @@ function toggleAvatarReveal(avId) {
 /* Draw a heavily pixelated (mosaic) version of a just-loaded avatar photo onto
    the sibling <canvas>. This is what's shown by default — the clear <img> stays
    hidden until the operator clicks to reveal. Downscale to an NxN grid then
-   upscale with smoothing off = mosaic. Works on cross-origin images because we
-   only draw (never read pixels back), so a tainted canvas is fine. */
+   upscale with smoothing off = mosaic. The photo is a same-origin blob fetched
+   through the campaign proxy, so the draw is not a second request to the host. */
 function _pixelateAvatar(img) {
   const wrap = img.closest('.av-wrap');
   if (!wrap) return;
@@ -9604,6 +9677,61 @@ function _pixelateAvatar(img) {
 function _avatarImgError(img) {
   const wrap = img.closest('.av-wrap');
   if (wrap) { wrap.classList.remove('av-revealed'); wrap.classList.add('av-img-failed'); }
+}
+
+/* Blob URLs from the last card. Revoked when the next card replaces them. */
+let _avatarBlobs = [];
+let _avatarGen = 0;
+function _revokeAvatarBlobs() {
+  _avatarGen++;
+  for (const u of _avatarBlobs) {
+    try { URL.revokeObjectURL(u); } catch {}
+  }
+  _avatarBlobs = [];
+}
+
+/* Fetch a dossier photo through the campaign proxy. No proxy, a non-https
+   URL, or any failure shows initials. Never assign the remote URL to img.src:
+   that request would leave this browser outside the proxy. */
+async function _loadProxiedAvatar(remoteUrl) {
+  const gen = _avatarGen;
+  const wrap = document.querySelector('#dres .av-has-photo');
+  const img = wrap && wrap.querySelector('img.av-clear');
+  if (!wrap || !img) return;
+  const proxy = infraProxySpec();
+  const https = /^https:\/\//i.test(String(remoteUrl || '').trim());
+  if (!proxy || !https) {
+    _avatarImgError(img);
+    return;
+  }
+  const ua = (infraOpsecEnvelope().opsec || {}).user_agent || '';
+  const payload = { url: remoteUrl, proxy };
+  if (ua) payload.user_agent = ua;
+  let blobUrl = '';
+  try {
+    const r = await fetch(infraUrl('tunnel/media'), {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const ctype = (r.headers.get('content-type') || '').toLowerCase();
+    if (!r.ok || !ctype.startsWith('image/')) throw new Error('media');
+    const blob = await r.blob();
+    if (!blob || !blob.size) throw new Error('empty');
+    if (gen !== _avatarGen || !wrap.isConnected) return;
+    blobUrl = URL.createObjectURL(blob);
+    _avatarBlobs.push(blobUrl);
+    img.onload = () => _pixelateAvatar(img);
+    img.onerror = () => _avatarImgError(img);
+    img.src = blobUrl;
+  } catch {
+    if (blobUrl) {
+      try { URL.revokeObjectURL(blobUrl); } catch {}
+      _avatarBlobs = _avatarBlobs.filter(u => u !== blobUrl);
+    }
+    if (gen === _avatarGen && wrap.isConnected) _avatarImgError(img);
+  }
 }
 
 async function _callPhotoVerify(individualId, photoUrl, action) {
@@ -10909,11 +11037,24 @@ function setActiveCamp(c)  { localStorage.setItem('s.activeCamp', JSON.stringify
 
 /* Persist the full campaign array to the shared registry (upsert-by-id). Called
    after every local mutation; failures are surfaced but never block the UI. */
+/* Clone job cards are too large for the shared campaign blob (one Neo4j
+   property for every campaign). They live in ui-results, one file per job.
+   Drop them on the way to the registry so an objectives save cannot upload
+   the findings list. The local campaign object keeps its copy. */
+function campaignsForRegistry(camps) {
+  return (camps || []).map(c => {
+    if (!c || typeof c !== 'object' || !('activeJobs' in c)) return c;
+    const copy = { ...c };
+    delete copy.activeJobs;
+    return copy;
+  });
+}
+
 async function pushCampaigns(camps) {
   try {
     const data = await fetchJson(apiUrl('save-campaigns'), {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ campaigns: camps || getCampaigns() }),
+      body: JSON.stringify({ campaigns: campaignsForRegistry(camps || getCampaigns()) }),
     });
     if (data && data.quota) { CAMP_QUOTA = data.quota; renderCampaignQuota(); }
     // The server silently skips writes to campaigns this operator does not own
@@ -10976,7 +11117,7 @@ async function syncCampaignsOnBoot() {
           String(a.created || '').localeCompare(String(b.created || '')));
         const r = await fetchJson(apiUrl('save-campaigns'), {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ campaigns: ordered }),
+          body: JSON.stringify({ campaigns: campaignsForRegistry(ordered) }),
         });
         if (r && Array.isArray(r.campaigns)) server = r.campaigns;
         if (r && r.quota) CAMP_QUOTA = r.quota;
@@ -10988,6 +11129,10 @@ async function syncCampaignsOnBoot() {
     }
     try { localStorage.setItem(MIG, new Date().toISOString()); } catch {}
   }
+
+  // The registry copy has no job cards. Keep the ones this browser already
+  // showed, then let hydrate fill anything the host store has that we lack.
+  try { if (typeof acloneAdoptServerCampaigns === 'function') acloneAdoptServerCampaigns(server); } catch (_) {}
 
   saveCampaigns(server);
   // Keep the active-camp copy consistent with the shared record; if none is
@@ -11002,6 +11147,7 @@ async function syncCampaignsOnBoot() {
   }
   renderCampaignHeader();
   renderCampaignPanel();
+  try { if (typeof acloneBackfillHostJobs === 'function') acloneBackfillHostJobs(server); } catch (_) {}
   refreshScopedViews();
 }
 
@@ -11164,6 +11310,151 @@ function reclaimOversizedBackup() {
   } catch {}
 }
 
+/* Domain recon, security analysis, tech inventory, the vulnerability summary
+   and Site Clone job cards are rendered from localStorage. That copy is
+   per-browser and about 5MB, so a reload that aborted the wait — or a quota
+   miss after the card was already on screen — came back empty. The host copy
+   is /webhook/ui-results. One fetch per campaign id: objectives saves and
+   sketch provisions also call refreshScopedViews(), and those must not reload
+   over an edit in progress. */
+let _uiResultCampId = null;
+
+function persistDisplayedResult(kind, key, payload, campaignId) {
+  try {
+    const ac = getActiveCamp();
+    const cid = campaignId || (ac && ac.id);
+    if (!cid || payload == null) return;
+    const k = String(key || '').trim();
+    if (!k) return;
+    if (payload.flare_domain_revealed || payload.credentials_included) return;
+    fetchJson(apiUrl('ui-results'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'save', campaign_id: cid, kind, key: k, payload,
+        merge: kind === 'domain-recon',
+      }),
+    }).catch(() => {});
+  } catch (_) {}
+}
+
+function _uiResultMs(savedAt, payload) {
+  const fromPayload = Date.parse(payload && payload.timestamp || '');
+  const fromEnv = Date.parse(savedAt || '');
+  return Math.max(Number.isFinite(fromPayload) ? fromPayload : 0,
+                   Number.isFinite(fromEnv) ? fromEnv : 0);
+}
+
+async function hydrateDisplayedResults() {
+  const ac = getActiveCamp();
+  const id = ac && ac.id;
+  if (!id || id === _uiResultCampId) return;
+  _uiResultCampId = id;
+  let data;
+  try {
+    data = await fetchJson(apiUrl('ui-results'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'load', campaign_id: id }),
+    });
+  } catch (_) {
+    _uiResultCampId = null;
+    return;
+  }
+  if (!data || data.error || !Array.isArray(data.records)) {
+    _uiResultCampId = null;
+    return;
+  }
+
+  let drDirty = false, anDirty = false, tiDirty = false, vsDirty = false, cloneDirty = false;
+  let dr = getDomainRecons();
+  let analyses = getAnalyses();
+  const tiStore = getTechIntelStore();
+  const vsStore = getVulnScanStore();
+  const tiKey = (typeof tiCampKey === 'function') ? tiCampKey() : id;
+  let cloneJobs = (typeof acloneGetJobs === 'function') ? acloneGetJobs() : [];
+
+  for (const row of data.records) {
+    const kind = row && row.kind;
+    const payload = row && row.payload;
+    if (!payload || typeof payload !== 'object') continue;
+    const serverMs = _uiResultMs(row.saved_at, payload);
+
+    if (kind === 'domain-recon') {
+      const domain = String(payload.domain || row.key || '').replace(/^www\./i, '').toLowerCase().trim();
+      if (!domain) continue;
+      const idx = dr.findIndex(r => r && r.campaignId === id && String(r.domain || '').toLowerCase() === domain);
+      const localMs = idx >= 0 ? _uiResultMs(null, dr[idx]) : 0;
+      if (idx >= 0 && localMs >= serverMs) continue;
+      const rec = {
+        ...payload,
+        id: payload.id || dr[idx] && dr[idx].id || ('dr-' + domain.replace(/[^a-z0-9]+/gi, '').slice(0, 24)),
+        campaignId: id,
+        domain,
+        timestamp: payload.timestamp || row.saved_at || new Date(serverMs || Date.now()).toISOString(),
+      };
+      if (idx >= 0) dr.splice(idx, 1);
+      dr.unshift(rec);
+      drDirty = true;
+    } else if (kind === 'analysis') {
+      const aid = String(payload.id || row.key || '');
+      if (!aid) continue;
+      const idx = analyses.findIndex(a => a && a.id === aid && (!a.campaignId || a.campaignId === id));
+      const localMs = idx >= 0 ? _uiResultMs(null, analyses[idx]) : 0;
+      if (idx >= 0 && localMs >= serverMs) continue;
+      const rec = { ...payload, id: aid, campaignId: id,
+        timestamp: payload.timestamp || row.saved_at || new Date(serverMs || Date.now()).toISOString() };
+      if (idx >= 0) analyses.splice(idx, 1);
+      analyses.unshift(rec);
+      anDirty = true;
+    } else if (kind === 'tech-intel' || kind === 'vuln-scan') {
+      const store = kind === 'tech-intel' ? tiStore : vsStore;
+      const local = store[tiKey];
+      const localMs = local && Number(local.ts) || 0;
+      if (local && local.data && localMs >= serverMs) continue;
+      store[tiKey] = { data: payload, ts: serverMs || Date.now() };
+      if (kind === 'tech-intel') tiDirty = true; else vsDirty = true;
+    } else if (kind === 'site-clone' && typeof acloneNormaliseJobs === 'function') {
+      const incoming = acloneNormaliseJobs([{
+        ...payload,
+        id: payload.id || row.key,
+        updated: payload.updated || row.saved_at || '',
+      }])[0];
+      if (!incoming) continue;
+      const serverJobMs = (typeof acloneJobActivityMs === 'function')
+        ? acloneJobActivityMs(incoming) : serverMs;
+      const idx = cloneJobs.findIndex(j => j && j.id === incoming.id);
+      const localMs = idx >= 0 && typeof acloneJobActivityMs === 'function'
+        ? acloneJobActivityMs(cloneJobs[idx]) : 0;
+      if (idx >= 0 && localMs >= serverJobMs) continue;
+      if (idx >= 0) cloneJobs.splice(idx, 1);
+      cloneJobs.push(incoming);
+      cloneDirty = true;
+    }
+  }
+
+  if (drDirty) saveDomainRecons(dr);
+  if (anDirty) saveAnalyses(analyses);
+  if (tiDirty) { try { safeSetItem(TECH_INTEL_KEY, JSON.stringify(tiStore)); } catch (_) {} }
+  if (vsDirty) { try { safeSetItem(VULN_SCAN_KEY, JSON.stringify(vsStore)); } catch (_) {} }
+  if (cloneDirty && typeof acloneSaveJobs === 'function') {
+    if (typeof acloneJobActivityMs === 'function') {
+      cloneJobs.sort((a, b) => acloneJobActivityMs(a) - acloneJobActivityMs(b));
+    }
+    // persist:false — this fetch is the copy we just read. Writing it back
+    // would race an edit and the smoke asserts hydrate does not save.
+    acloneSaveJobs(cloneJobs, { persist: false });
+    try { acloneRender(); } catch (_) {}
+    try {
+      if (cloneJobs.some(j => j && (j.status === 'queued' || j.status === 'running'))) acloneStartPoll();
+    } catch (_) {}
+  }
+  if (drDirty) { try { initDomainRecon(); } catch (_) {} try { initExposure(); } catch (_) {} }
+  if (anDirty) { try { renderAnalysisList(); } catch (_) {} }
+  if (tiDirty) { try { loadTechIntel(); } catch (_) {} }
+  if (vsDirty) { try { loadVulnScan(); } catch (_) {} }
+}
+
 /* Re-render every campaign-scoped view so switching campaigns shows the new
    campaign's isolated data (never the previous campaign's). */
 function refreshScopedViews() {
@@ -11198,6 +11489,13 @@ function refreshScopedViews() {
      campaign's name. No-ops when the campaign id did not actually change. */
   try { if (typeof resetChatForCampaignChange === 'function') resetChatForCampaignChange(); } catch {}
   try { if (typeof renderChatDataStrip === 'function') renderChatDataStrip(); } catch {}
+  /* Login sync and Activate both land here. No-ops when the campaign id did
+     not change, so an unsaved proxy edit survives an objectives save. */
+  try { if (typeof infraReloadForActiveCampaign === 'function') infraReloadForActiveCampaign(); } catch {}
+  /* Pull domain recon, analysis, tech inventory, vuln findings and Site Clone
+     cards that were displayed before this reload. Async, and a no-op when this
+     campaign was already hydrated. */
+  try { if (typeof hydrateDisplayedResults === 'function') hydrateDisplayedResults(); } catch {}
   /* The ticker owns its own endpoint and cache, so it is told about the switch
      rather than being swept up in the cache invalidation above. The dependency
      runs one way only — the poller never calls back into this function. */
@@ -13157,8 +13455,10 @@ function saveLlmCfg() {
    declining tool calls on a model with 49152 tokens of room. Open WebUI's own chat UI
    uses the separate `spotter` profile, which carries the server-side prompt and tools;
    this tab supplies both itself, so it wants the model untouched.
-   Keep in sync with MODEL_ID / VLLM_MODEL (scripts/setup_openwebui.py, .env). */
-const SPOTTER_UI_MODEL = 'Qwen/Qwen3.8-27B-FP8';
+   Keep in sync with MODEL_ID / VLLM_MODEL (scripts/setup_openwebui.py, .env).
+   Injected via /config.js so a local-small install does not keep sending the
+   compiled-in 27B id, which Open WebUI answers as HTTP 400 "Model not found". */
+const SPOTTER_UI_MODEL = (SPOTTER_GATES_CFG.vllmModel || '').trim() || 'Qwen/Qwen3.8-27B-FP8';
 
 /* One-time move of operators pinned to a retired default. saveLlmCfg() writes s.llmModel
    whenever ANY field in LLM CONFIG is edited — endpoint or API key, not just the model box —
@@ -13174,8 +13474,15 @@ const LEGACY_UI_MODELS = [
   'qwen3.8-obliterated:27b', 'qwen3.8-obliterated:27b-spotter-ui',
   'qwen3:14b', 'qwen3:8b',
 ];
+/* The previous compiled-in default. A local-small host still has this pin in
+   localStorage because saveLlmCfg wrote it on any LLM CONFIG edit. Leave it
+   alone when it IS the served model. */
+const RETIRED_UI_DEFAULT = 'Qwen/Qwen3.8-27B-FP8';
 function migrateLlmModel() {
-  if (LEGACY_UI_MODELS.includes(localStorage.getItem('s.llmModel'))) {
+  const saved = localStorage.getItem('s.llmModel');
+  if (!saved) return;
+  if (LEGACY_UI_MODELS.includes(saved)
+      || (saved === RETIRED_UI_DEFAULT && saved !== SPOTTER_UI_MODEL)) {
     localStorage.setItem('s.llmModel', SPOTTER_UI_MODEL);
   }
 }
@@ -13202,7 +13509,86 @@ function migrateLlmEndpoint() {
 
 function getLlmBase()  { return (document.getElementById('llmEndpoint').value||gatewayUrl('chat')).replace(/\/$/,''); }
 function getLlmKey()   { return document.getElementById('llmKey').value.trim(); }
-function getLlmModel() { return document.getElementById('llmModel').value.trim() || SPOTTER_UI_MODEL; }
+function getLlmModel() {
+  const v = (document.getElementById('llmModel').value || '').trim();
+  if (!v || v === '__custom__') {
+    return (localStorage.getItem('s.llmModel') || '').trim() || SPOTTER_UI_MODEL;
+  }
+  return v;
+}
+
+/* Ids returned by the last successful /api/models call. The saved id is always
+   offered as well, so a model that has since disappeared from the endpoint
+   stays selected instead of silently jumping to whatever is first. */
+let _llmModelIds = [];
+
+function llmModelOptions(prefer) {
+  const sel = document.getElementById('llmModel');
+  if (!sel) return;
+  // A catalogue refresh must not close "Custom model id…" under the operator.
+  if (!prefer && sel.value === '__custom__') return;
+  const keep = String(prefer || sel.value || localStorage.getItem('s.llmModel') || SPOTTER_UI_MODEL).trim();
+  const served = _llmModelIds;
+  // After a catalogue load, a saved id no backend serves is HTTP 400
+  // "Model not found". Keep it only when we have no catalogue yet.
+  const keepServed = !served.length || served.includes(keep);
+  const ids = [];
+  const seen = new Set();
+  const add = (id) => {
+    id = String(id || '').trim();
+    if (!id || id === '__custom__' || seen.has(id)) return;
+    seen.add(id);
+    ids.push(id);
+  };
+  if (keepServed) add(keep);
+  served.forEach(add);
+  sel.replaceChildren();
+  ids.forEach(id => {
+    const o = document.createElement('option');
+    o.value = id;
+    o.textContent = id;
+    sel.appendChild(o);
+  });
+  const custom = document.createElement('option');
+  custom.value = '__custom__';
+  custom.textContent = 'Custom model id…';
+  sel.appendChild(custom);
+  const fallback = served.includes(SPOTTER_UI_MODEL) ? SPOTTER_UI_MODEL : (ids[0] || '');
+  const chosen = keepServed && seen.has(keep) ? keep : fallback;
+  sel.value = chosen;
+  if (chosen && chosen !== keep && served.length) {
+    try { localStorage.setItem('s.llmModel', chosen); } catch (e) {}
+  }
+}
+
+function llmModelPicked() {
+  const sel = document.getElementById('llmModel');
+  const custom = document.getElementById('llmModelCustom');
+  if (!sel || sel.value !== '__custom__') {
+    if (custom) custom.style.display = 'none';
+    saveLlmCfg();
+    return;
+  }
+  if (!custom) return;
+  custom.style.display = '';
+  custom.value = localStorage.getItem('s.llmModel') || SPOTTER_UI_MODEL;
+  custom.focus();
+}
+
+function llmModelCustomCommit() {
+  const custom = document.getElementById('llmModelCustom');
+  if (!custom || custom.style.display === 'none') return;
+  const id = custom.value.trim();
+  if (!id || id === '__custom__') {
+    llmModelOptions(localStorage.getItem('s.llmModel') || SPOTTER_UI_MODEL);
+    custom.style.display = 'none';
+    return;
+  }
+  if (!_llmModelIds.includes(id)) _llmModelIds.push(id);
+  llmModelOptions(id);
+  custom.style.display = 'none';
+  saveLlmCfg();
+}
 /* Default ON: absent the checkbox (or before it has ever been saved) the model
    keeps thinking, which is what every turn did before the control existed. */
 function getLlmThink() {
@@ -13247,20 +13633,27 @@ async function connectOpenWebUI() {
   }
 }
 
-async function fetchModels() {
+async function fetchModels(silent) {
   try {
     const r = await fetch(`${getLlmBase()}/api/models`, {
       headers: getLlmKey() ? { 'Authorization': `Bearer ${getLlmKey()}` } : {}
     });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const j = await r.json();
-    const dl = document.getElementById('model-list');
     const models = j.data || j.models || [];
     _harvestContextLimits(models);
-    dl.innerHTML = models.map(m => `<option value="${esc(m.id||m.name||m)}"></option>`).join('');
-    toast(`${models.length} model${models.length!==1?'s':''} loaded`, 'ok');
+    _llmModelIds = models.map(m => String((m && (m.id || m.name)) || m || '').trim()).filter(Boolean);
+    // Don't rebuild the open list under the operator's click. Apply once it
+    // closes; a second fetch while it is open just keeps the newer ids.
+    const sel = document.getElementById('llmModel');
+    if (sel && document.activeElement === sel) {
+      sel.addEventListener('blur', () => llmModelOptions(), { once: true });
+    } else {
+      llmModelOptions();
+    }
+    if (!silent) toast(`${models.length} model${models.length!==1?'s':''} loaded`, 'ok');
   } catch(e) {
-    toast('Could not fetch models: ' + e.message, 'err');
+    if (!silent) toast('Could not fetch models: ' + e.message, 'err');
   }
 }
 
@@ -13358,8 +13751,8 @@ function _llmErrorHint(e, llmBase, llmModel) {
          + `engine refuses to start if the KV cache cannot hold it — so read the value back from /v1/models `
          + `rather than trusting the env.`;
 
-  if (st === 404)
-    return `Model "${llmModel}" was not found at ${llmBase}. Use "List models" in LLM CONFIG and pick one that is actually served.`;
+  if (st === 404 || (st === 400 && /model not found/i.test(msg)))
+    return `Model "${llmModel}" was not found at ${llmBase}. Open LLM CONFIG → List models and pick the id vLLM actually serves (VLLM_MODEL). A local-small install is typically Qwen/Qwen2.5-7B-Instruct, not the 27B default.`;
 
   if (st >= 500)
     return `${llmBase} reached the model but it failed upstream (HTTP ${st}). Retry, or switch MODEL in LLM CONFIG.`;
@@ -14937,8 +15330,101 @@ function acloneNormaliseJobs(jobs) {
       deobfuscation: (j.deobfuscation && typeof j.deobfuscation === 'object') ? j.deobfuscation : null,
       ocr: (j.ocr && typeof j.ocr === 'object') ? j.ocr : null,
       dns: (j.dns && typeof j.dns === 'object') ? j.dns : null,
+      updated: String(j.updated || '').slice(0, 40),
     };
   }).filter(j => j && j.id);
+}
+
+function acloneJobActivityMs(job) {
+  let best = 0;
+  for (const t of [job && job.updated, job && job.finished, job && job.created]) {
+    const ms = Date.parse(t || '');
+    if (Number.isFinite(ms) && ms > best) best = ms;
+  }
+  return best;
+}
+
+function acloneJobSig(job) {
+  if (!job) return '';
+  const copy = { ...job };
+  delete copy.updated;
+  try { return JSON.stringify(copy); } catch { return ''; }
+}
+
+const _aclonePersistSig = new Map();
+
+function aclonePersistJob(job, campaignId) {
+  if (!job || !job.id) return;
+  if (job.flare_domain_revealed || job.credentials_included) return;
+  const ac = getActiveCamp();
+  const cid = campaignId || (ac && ac.id) || '';
+  const sig = cid + '\n' + acloneJobSig(job);
+  if (_aclonePersistSig.get(job.id) === sig) return;
+  _aclonePersistSig.set(job.id, sig);
+  persistDisplayedResult('site-clone', job.id, job, cid);
+}
+
+/* Server campaigns do not carry job cards. Keep this browser's cards, and
+   where both sides have the same id keep the one that moved last. */
+function acloneMergeJobLists(localJobs, serverJobs) {
+  const local = acloneNormaliseJobs(localJobs);
+  const remote = acloneNormaliseJobs(serverJobs);
+  const remoteById = new Map(remote.map(j => [j.id, j]));
+  const seen = new Set();
+  const merged = [];
+  for (const job of local) {
+    seen.add(job.id);
+    const other = remoteById.get(job.id);
+    if (other && acloneJobActivityMs(other) > acloneJobActivityMs(job)) merged.push(other);
+    else merged.push(job);
+  }
+  for (const job of remote) {
+    if (!seen.has(job.id)) merged.push(job);
+  }
+  return acloneNormaliseJobs(merged);
+}
+
+function acloneAdoptServerCampaigns(server) {
+  if (!Array.isArray(server)) return server;
+  const localCamps = getCampaigns();
+  for (const camp of server) {
+    if (!camp || typeof camp !== 'object' || !camp.id) continue;
+    const prev = localCamps.find(c => c && c.id === camp.id);
+    const carried = acloneMergeJobLists(prev && prev.activeJobs, camp.activeJobs);
+    if (carried.length) camp.activeJobs = carried;
+  }
+  return server;
+}
+
+/* Jobs saved before the host copy existed have no `updated`. Send each of
+   those once. Jobs that already have a stamp were stored, or came back from
+   the host, and must not be posted again on every reload. */
+function acloneBackfillHostJobs(camps) {
+  if (!Array.isArray(camps)) return;
+  const now = new Date().toISOString();
+  let dirty = false;
+  for (const camp of camps) {
+    if (!camp || !camp.id || !Array.isArray(camp.activeJobs)) continue;
+    const jobs = acloneNormaliseJobs(camp.activeJobs);
+    let campDirty = false;
+    for (const job of jobs) {
+      if (job.updated) continue;
+      job.updated = now;
+      campDirty = true;
+      aclonePersistJob(job, camp.id);
+    }
+    if (campDirty) {
+      camp.activeJobs = jobs;
+      dirty = true;
+    }
+  }
+  if (!dirty) return;
+  try { saveCampaigns(camps); } catch (_) {}
+  const ac = getActiveCamp();
+  if (ac) {
+    const fresh = camps.find(c => c && c.id === ac.id);
+    if (fresh) { try { setActiveCamp(fresh); } catch (_) {} }
+  }
 }
 
 function acloneGetJobs() {
@@ -14946,15 +15432,33 @@ function acloneGetJobs() {
   return acloneNormaliseJobs(ac && ac.activeJobs);
 }
 
-function acloneSaveJobs(jobs) {
+function acloneSaveJobs(jobs, opts) {
   const ac = getActiveCamp();
   if (!ac) return;
   const camps = getCampaigns();
   const idx = camps.findIndex(c => c.id === ac.id);
-  const list = acloneNormaliseJobs(jobs);
+  const keepUpdated = !!(opts && opts.persist === false);
+  const prev = acloneNormaliseJobs(ac.activeJobs);
+  const prevById = new Map(prev.map(j => [j.id, j]));
+  const now = new Date().toISOString();
+  let list = acloneNormaliseJobs(jobs);
+  if (!keepUpdated) {
+    list = list.map(j => {
+      const old = prevById.get(j.id);
+      const same = old && acloneJobSig(old) === acloneJobSig(j);
+      return { ...j, updated: same ? (old.updated || now) : now };
+    });
+  }
   ac.activeJobs = list;
-  setActiveCamp(ac);
-  if (idx >= 0) { camps[idx].activeJobs = list; saveCampaigns(camps); }
+  try { setActiveCamp(ac); } catch (_) {}
+  if (idx >= 0) {
+    camps[idx].activeJobs = list;
+    try { saveCampaigns(camps); } catch (_) {}
+  }
+  // Hydrate passes persist:false. The host already has that copy.
+  if (!keepUpdated) {
+    for (const job of list) aclonePersistJob(job, ac.id);
+  }
 }
 
 function acloneReadOptions() {
@@ -16705,6 +17209,13 @@ function _shodanStatusNote(data) {
     return 'Shodan rate-limited this lookup' + code + detail
       + '. This is not an empty result — retry later. Any rows shown are incomplete.';
   }
+  if (st.bypass_proxy)
+    return (st.state === 'blocked' || Number(st.http_status) === 403)
+      ? String(st.detail || 'Shodan HTTP 403 on direct egress.')
+      : (st.detail ? String(st.detail) + ' ' : '')
+        + 'Queried directly — Configuration → Shodan: Bypass Proxy is on.';
+  if (st.state === 'blocked' || Number(st.http_status) === 403)
+    return String(st.detail || 'Shodan HTTP 403 — the campaign proxy was refused (typical for Tor). Turn on Configuration → Shodan: Bypass Proxy and re-run Enrich Shodan.io.');
   if (st.state === 'error')
     return 'Shodan API error — ' + String(st.detail || 'request failed');
   return '';
@@ -18993,6 +19504,7 @@ async function runAnalysis() {
         const analyses = getAnalyses();
         analyses.push(record);
         saveAnalyses(analyses);
+        persistDisplayedResult('analysis', record.id, record);
         toast('Analysis complete with partial LLM recovery', 'ok');
         setAnalysisFilter('all');
         _fxAnalysisId = null; initExposure();   // point the section at this run
@@ -19034,6 +19546,7 @@ async function runAnalysis() {
     const analyses = getAnalyses();
     analyses.push(record);
     saveAnalyses(analyses);
+    persistDisplayedResult('analysis', record.id, record);
     const ot = record.operatorTags || {};
     const otNote = (ot.matched || 0) ? `, ${ot.matched} operator-tagged` : '';
     toast(`Analysis complete — ${record.targets.length} targets, ${record.scenarios.length} scenarios${otNote}`, 'ok');
@@ -19426,7 +19939,10 @@ async function runDomainRecon(domainOverride, sources) {
     renderDomainRecon(record);
     initExposure();          // the Flare half of this run renders in #fx-content
     // Only claim a cache age if the record actually reached localStorage.
+    // The host copy is written either way: a full browser quota must not be
+    // the only thing standing between this card and the next reload.
     _setDrCacheAge(saveDomainRecons(recs) ? record.timestamp : null);
+    persistDisplayedResult('domain-recon', domain, record);
 
     const parts = [];
     if ((record.subdomains         || []).length) parts.push(`${record.subdomains.length} subdomains`);
@@ -20653,6 +21169,7 @@ function renderDomainRecon(data) {
   });
   const fofaHtml = `<div class="dr-card">
     <div class="dr-card-title${fofaPorts.length || fofaStatus.state === 'error' ? ' dr-warn' : ''}">FOFA.io &middot; Attack Surface${fofaTotal ? ' &middot; ' + fofaTotal.toLocaleString() + ' hosts' : ''}${_cardExpBtns('exportDrCard', 'fofa')}</div>
+    ${fofaStatus.bypass_proxy ? `<div style="color:var(--warn,#c9a227);font-size:9px;font-family:var(--mono);margin-bottom:6px;">Queried directly — Configuration → FOFA: Bypass Proxy is on.</div>` : ''}
     ${fofaProtos.length ? `<div style="margin-bottom:8px;">
       <div class="dr-lbl" style="margin-bottom:4px;">Protocols (${fofaProtos.length})${fofaResults.length ? ' <span class="dr-hint">· click a value for its hosts</span>' : ''}</div>
       <div class="dr-tags">${fofaProtos.slice(0,12).map(p =>
@@ -22426,6 +22943,7 @@ async function runVulnScan() {
     renderVulnScan(data);
 
     saveVulnScanData(data);
+    persistDisplayedResult('vuln-scan', 'latest', data);
     _setVsCacheAge(Date.now());
     toast(data.total_findings
       ? `${data.total_findings} finding${data.total_findings !== 1 ? 's' : ''} across ${data.total_hosts} host${data.total_hosts !== 1 ? 's' : ''}`
@@ -23195,6 +23713,7 @@ async function runTechInventory() {
 
     renderTechIntel(data);
     saveTechIntelData(data);
+    persistDisplayedResult('tech-intel', 'latest', data);
     _setTiCacheAge(Date.now());
     document.getElementById('ti-empty').style.display = 'none';
     document.getElementById('ti-content').style.display = '';

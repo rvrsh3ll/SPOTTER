@@ -126,6 +126,8 @@ services:
       THC_SUBDOMAIN_LIMIT: ${THC_SUBDOMAIN_LIMIT:-300}
       THC_RDNS_MAX_IPS: ${THC_RDNS_MAX_IPS:-8}
       THC_TIMEOUT: ${THC_TIMEOUT:-15}
+      SHODAN_BYPASS_PROXY: ${SHODAN_BYPASS_PROXY:-0}
+      FOFA_BYPASS_PROXY: ${FOFA_BYPASS_PROXY:-0}
       # --- Social enrichment ownership/orchestration ---
       # Default 'direct' works out of the box (WF03 calls the sidecars itself).
       # 'plugin' requires real SOCIAL_*_FLOW_ID values or WF03 is a silent no-op.
@@ -371,6 +373,8 @@ services:
       THC_SUBDOMAIN_LIMIT: ${THC_SUBDOMAIN_LIMIT:-300}
       THC_RDNS_MAX_IPS: ${THC_RDNS_MAX_IPS:-8}
       THC_TIMEOUT: ${THC_TIMEOUT:-15}
+      SHODAN_BYPASS_PROXY: ${SHODAN_BYPASS_PROXY:-0}
+      FOFA_BYPASS_PROXY: ${FOFA_BYPASS_PROXY:-0}
       # Workflow 04's "Score Attack Paths" and workflow 21's "Normalise Badger
       # Webhook" also run HERE, so these runtime values must be duplicated from
       # the n8n service above -- setting them only there cannot reach a code node.

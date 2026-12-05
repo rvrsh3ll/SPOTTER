@@ -181,6 +181,28 @@ SETTINGS_SPEC: Dict[str, Dict[str, Any]] = {
         "help": "Per-request timeout. The service is free and best-effort, so "
                 "treat slowness as expected rather than exceptional.",
     },
+    # --- OSINT third-party APIs (workflow 13) ---
+    # The campaign proxy is the default for every external lookup. Shodan and
+    # FOFA (and Censys / BinaryEdge on the same cards) can skip it when the
+    # vendor refuses that egress — Cloudflare 403 on Tor is the usual case.
+    # Target HTTP probes stay on the campaign proxy either way.
+    "SHODAN_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "Shodan: Bypass Proxy",
+        "help": "On = query api.shodan.io, internetdb.shodan.io and Censys from "
+                "this host, skipping the campaign proxy. Shodan/Cloudflare refuse "
+                "most Tor exits (HTTP 403), which makes a proxied run look empty. "
+                "The host address is then visible to Shodan. Target probes stay "
+                "on the campaign proxy. Off = honour the campaign proxy.",
+    },
+    "FOFA_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "FOFA: Bypass Proxy",
+        "help": "On = query fofa.info and BinaryEdge from this host, skipping "
+                "the campaign proxy. Use this when FOFA refuses the campaign "
+                "egress. The host address is then visible to FOFA. Off = honour "
+                "the campaign proxy.",
+    },
     # --- Flare.io domain breach export (workflow 13) ---
     # The domain credential search is paged to completion; these bound how much
     # it pulls and how much of it the default (masked) response carries. The
@@ -673,6 +695,7 @@ GROUP_ORDER = [
     "Super-Enrich",
     "Cloud bucket exposure",
     "Passive DNS (ip.thc.org)",
+    "OSINT egress",
     "Vulnerability scanning",
     "Exploit intelligence",
     "Attack path analysis",

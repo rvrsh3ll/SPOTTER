@@ -55,6 +55,7 @@ HTTrack -P for HTTP proxies).
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import socket
 import re
@@ -900,6 +901,122 @@ def preflight_resolve(host: str, prefix: list[str], env: dict[str, str] | None =
     except Exception:
         return False, [], "preflight produced no usable addresses"
     return True, answers, ""
+
+
+def probe_origin(
+    url: str,
+    prefix: list[str],
+    timeout: float = 20.0,
+    env: dict[str, str] | None = None,
+    via: str = "",
+) -> tuple[bool, str]:
+    """Check that the origin sends bytes before HTTrack is started.
+
+    proxychains reports the SOCKS connect as soon as TCP is up. HTTrack then
+    treats the link as live, and its per-link timeout does not fire while the
+    remote sends nothing, so the mirror sits until --max-time. A stall here
+    (TCP accept, no TLS and no HTTP) fails the job in one connect timeout.
+    Returns (True, "") when the server answered, else (False, reason).
+    """
+    parsed = urlparse(url)
+    host = parsed.hostname or ""
+    scheme = (parsed.scheme or "https").lower()
+    if not host:
+        return False, "origin probe has no host"
+    try:
+        port = parsed.port or (443 if scheme == "https" else 80)
+    except ValueError:
+        return False, "origin probe has a bad port"
+    timeout = max(3.0, min(float(timeout or 20), 30.0))
+    code = (
+        "import json,socket,ssl,sys\n"
+        "host, port_s, scheme, timeout_s = sys.argv[1:5]\n"
+        "port = int(port_s)\n"
+        "timeout = float(timeout_s)\n"
+        "def emit(obj):\n"
+        "    sys.stdout.write(json.dumps(obj)+'\\n')\n"
+        "    sys.stdout.flush()\n"
+        "try:\n"
+        "    s = socket.create_connection((host, port), timeout)\n"
+        "except Exception as e:\n"
+        "    emit({'ok': False, 'reason': 'connect', 'error': type(e).__name__})\n"
+        "    sys.exit(0)\n"
+        "s.settimeout(timeout)\n"
+        "try:\n"
+        "    if scheme == 'https':\n"
+        "        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)\n"
+        "        ctx.check_hostname = False\n"
+        "        ctx.verify_mode = ssl.CERT_NONE\n"
+        "        ss = ctx.wrap_socket(s, server_hostname=host)\n"
+        "        emit({'ok': True, 'detail': 'tls ' + str(ss.version() or '')})\n"
+        "    else:\n"
+        "        req = ('HEAD / HTTP/1.0\\r\\nHost: %s\\r\\nConnection: close\\r\\n\\r\\n' % host).encode()\n"
+        "        s.sendall(req)\n"
+        "        got = s.recv(1)\n"
+        "        if not got:\n"
+        "            emit({'ok': False, 'reason': 'silent'})\n"
+        "        else:\n"
+        "            emit({'ok': True, 'detail': 'http'})\n"
+        "except (TimeoutError, socket.timeout):\n"
+        "    emit({'ok': False, 'reason': 'silent'})\n"
+        "except Exception as e:\n"
+        "    emit({'ok': False, 'reason': 'error', 'error': type(e).__name__})\n"
+    )
+    cmd = list(prefix or []) + [
+        sys.executable, "-c", code, host, str(port), scheme, str(timeout),
+    ]
+    try:
+        proc = subprocess.run(
+            cmd, capture_output=True, timeout=timeout + 5,
+            env=env or os.environ.copy(),
+        )
+    except subprocess.TimeoutExpired:
+        return False, _probe_failure(host, port, "silent", via, "")
+    except OSError as e:
+        return True, ""  # probe could not start; let HTTrack try
+    out = (proc.stdout or b"").decode("utf-8", "replace").strip().splitlines()
+    payload: dict[str, Any] = {}
+    if out:
+        try:
+            payload = json.loads(out[-1])
+        except Exception:
+            payload = {}
+    if payload.get("ok"):
+        return True, ""
+    if not payload:
+        # Wrapper failed before the probe could speak. Do not block the clone.
+        return True, ""
+    return False, _probe_failure(
+        host, port, str(payload.get("reason") or "error"), via,
+        str(payload.get("error") or ""),
+    )
+
+
+def _probe_failure(host: str, port: int, reason: str, via: str, detail: str) -> str:
+    via_name = {
+        "tor": "TOR",
+        "socks5": "SOCKS",
+        "http_proxy": "the HTTP proxy",
+    }.get(via, "")
+    via_bit = (" via " + via_name) if via_name else ""
+    if reason == "silent":
+        if via in {"tor", "socks5"}:
+            hint = (
+                " Pick another Tor exit country in Infrastructure and retry."
+            )
+        elif via == "http_proxy":
+            hint = " The proxy tunnel came up and the site sent nothing."
+        else:
+            hint = " The host accepted the TCP connection and sent nothing."
+        return (
+            "%s accepted a connection on port %s%s and then sent no data.%s"
+            % (host, port, via_bit, hint)
+        )
+    if reason == "connect":
+        extra = (" (%s)" % detail) if detail else ""
+        return "could not connect to %s:%s%s%s" % (host, port, via_bit, extra)
+    extra = (" (%s)" % detail) if detail else ""
+    return "origin probe failed for %s:%s%s%s" % (host, port, via_bit, extra)
 
 
 def capabilities() -> dict[str, Any]:

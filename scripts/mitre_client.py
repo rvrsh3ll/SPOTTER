@@ -32,10 +32,9 @@ DEFAULT_CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..
 class MITREClient:
     def __init__(self, cache_dir: Optional[str] = None, proxy_url: str = ""):
         self.cache_dir = cache_dir or os.environ.get("SPOTTER_CACHE_DIR") or DEFAULT_CACHE_DIR
-        self.proxy_url = (proxy_url or "").strip()
-        self.proxies: Optional[dict] = (
-            {"http": self.proxy_url, "https": self.proxy_url} if self.proxy_url else None
-        )
+        from spotter_proxy import coerce_remote_dns, proxies_dict
+        self.proxy_url = coerce_remote_dns((proxy_url or "").strip())
+        self.proxies: Optional[dict] = proxies_dict(self.proxy_url)
         os.makedirs(self.cache_dir, exist_ok=True)
         ensure_cache_path(self.cache_dir, is_dir=True)
         self.bundle_path = os.path.join(self.cache_dir, "enterprise-attack.json")

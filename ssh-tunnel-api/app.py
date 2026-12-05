@@ -1,6 +1,6 @@
 """Egress control-plane sidecar for the SPOTTER Infrastructure tab.
 
-Three things live here, all reached under /tunnel/ (the only prefix nginx routes
+Four things live here, all reached under /tunnel/ (the only prefix nginx routes
 to this service, and the only one the API token gate covers):
 
   * /tunnel/*         a single managed SSH SOCKS5 tunnel
@@ -10,6 +10,10 @@ to this service, and the only one the API token gate covers):
                       service through a given proxy with a given User-Agent, so
                       the operator can confirm the egress identity BEFORE
                       running an enrichment sweep
+  * /tunnel/media     one https image, fetched through the campaign proxy.
+                      Any signed-in operator may call it. It is not an open
+                      proxy: https only, a public host, an image response, and
+                      it refuses to connect when no campaign proxy was supplied.
 
 Everything is deliberately single-instance: one SSH tunnel, one Tor process. An
 operator who is unsure which of three proxies a scan actually used has no opsec
@@ -34,8 +38,9 @@ import threading
 import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urljoin, urlsplit
 
-from flask import Flask, jsonify, request
+from flask import Flask, Response, jsonify, request
 
 app = Flask(__name__)
 
@@ -136,6 +141,27 @@ _EGRESS_BUDGET = float(os.environ.get("EGRESS_TOTAL_BUDGET") or "22")
 # with no parseable IP in it.
 _EGRESS_FALLBACK_UA = (os.environ.get("EGRESS_FALLBACK_UA") or "curl/8.5.0").strip()
 
+# Dossier photos. The browser must not fetch Gravatar or LinkedIn itself.
+# This path is the only non-admin POST: nginx still injects the tunnel token,
+# and the handler refuses to connect unless the body names a campaign proxy.
+_OPERATOR_MEDIA_PATH = "/tunnel/media"
+_MEDIA_MAX_BYTES = 2 * 1024 * 1024
+_MEDIA_MAX_URL = 2048
+_MEDIA_MAX_HOPS = 4
+_MEDIA_TIMEOUT = float(os.environ.get("TUNNEL_MEDIA_TIMEOUT") or "15")
+_MEDIA_TYPES = frozenset({
+    "image/jpeg", "image/png", "image/gif", "image/webp", "image/avif",
+})
+_MEDIA_REDIRECTS = frozenset({301, 302, 303, 307, 308})
+# A dossier fetch with no operator User-Agent must not announce itself as curl.
+_MEDIA_DEFAULT_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+)
+_INTERNAL_HOST_SUFFIXES = (
+    ".local", ".internal", ".localhost", ".arpa", ".localdomain",
+)
+
 _lock = threading.Lock()
 _state: Dict[str, Any] = {
     "id": "",
@@ -212,17 +238,22 @@ def _enforce_api_token() -> Any:
     # Writes (start/stop/egress/key upload) are administrator-only. Reads stay
     # open so any signed-in operator can see tunnel/Tor status.
     #
+    # /tunnel/media is the exception. A dossier photo has to be fetched for
+    # every signed-in operator, not only an administrator. The token check
+    # above still applies. The handler itself refuses to be an open proxy.
+    #
     # This used to live in nginx as `if ($spotter_admin != "1") { return 403; }`
     # on /infra/tunnel/. That if runs in the rewrite phase, BEFORE auth_request,
     # so $spotter_admin was always empty and every POST 403'd — including for
     # real admins (Tor start failed with a bare HTML 403). Enforcing here runs
     # after nginx has stamped X-Spotter-Admin from the completed auth subrequest.
     if request.method not in ("GET", "HEAD", "OPTIONS") and not _is_admin_request():
-        return _error_json(
-            "Tunnel control writes require an administrator account",
-            403,
-            "forbidden",
-        )
+        if not (request.method == "POST" and request.path.rstrip("/") == _OPERATOR_MEDIA_PATH):
+            return _error_json(
+                "Tunnel control writes require an administrator account",
+                403,
+                "forbidden",
+            )
     return None
 
 
@@ -1135,6 +1166,124 @@ def _normalise_geo(payload: Any) -> Dict[str, Any]:
     return geo
 
 
+_geoip_rows_cache: Dict[Any, List[Tuple[int, int, str]]] = {}
+
+
+def _geoip_rows(path: str, v6: bool) -> List[Tuple[int, int, str]]:
+    """Tor geoip rows as (start, end, cc), sorted. Empty when the file is absent."""
+    if not path or not os.path.exists(path):
+        return []
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return []
+    key = (path, mtime, v6)
+    cached = _geoip_rows_cache.get(key)
+    if cached is not None:
+        return cached
+    rows: List[Tuple[int, int, str]] = []
+    base = 16 if v6 else 10
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.split(",")
+                if len(parts) < 3:
+                    continue
+                try:
+                    start = int(parts[0], base)
+                    end = int(parts[1], base)
+                except ValueError:
+                    continue
+                cc = parts[2].strip().lower()
+                if len(cc) == 2 and cc != "??":
+                    rows.append((start, end, cc))
+    except OSError:
+        return []
+    rows.sort()
+    _geoip_rows_cache.clear()
+    _geoip_rows_cache[key] = rows
+    return rows
+
+
+def _tor_geoip_cc(ip: str) -> str:
+    """Country code from the Tor geoip file shipped in this image, or ''."""
+    try:
+        addr = ipaddress.ip_address((ip or "").strip())
+    except ValueError:
+        return ""
+    v6 = addr.version == 6
+    rows = _geoip_rows(_TOR_GEOIP6 if v6 else _TOR_GEOIP, v6)
+    key = int(addr)
+    lo, hi = 0, len(rows)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        start, end, cc = rows[mid]
+        if key < start:
+            hi = mid
+        elif key > end:
+            lo = mid + 1
+        else:
+            return cc
+    return ""
+
+
+def _exit_countries(spec: Any) -> List[str]:
+    if not isinstance(spec, dict):
+        return []
+    tor = spec.get("tor")
+    if not isinstance(tor, dict):
+        return []
+    raw = tor.get("exit_countries") or []
+    if isinstance(raw, str):
+        raw = [part for part in raw.replace(" ", ",").split(",") if part.strip()]
+    if not isinstance(raw, list):
+        return []
+    return [str(code).strip().lower() for code in raw if str(code or "").strip()]
+
+
+def _apply_tor_geo(ip: str, geo: Dict[str, Any], via: str, spec: Any) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Prefer Tor's own geoip over a vendor that mis-places the exit.
+
+    A vendor can call an exit in the pinned country something else and the
+    strip then looks like StrictNodes failed. When the two disagree, city and
+    region from the vendor are dropped. `exit_outside_pin` is set only from
+    the Tor country, and only when the profile named an exit set.
+    """
+    extra: Dict[str, Any] = {
+        "geo_authority": "vendor" if geo else "",
+        "geo_disagreement": False,
+        "exit_outside_pin": False,
+        "pin_error": "",
+    }
+    if via != "Tor" or not ip:
+        return geo, extra
+    cc = _tor_geoip_cc(ip)
+    if not cc:
+        return geo, extra
+    geo = dict(geo or {})
+    vendor_cc = str(geo.get("country_code") or "").strip().lower()
+    vendor_name = str(geo.get("country") or "").strip().lower()
+    tor_name = _ISO3166.get(cc, cc.upper()).lower()
+    disagree = bool(vendor_cc and vendor_cc != cc) or bool(vendor_name and vendor_name != tor_name)
+    if disagree:
+        for field in ("city", "region", "latitude", "longitude", "timezone"):
+            geo.pop(field, None)
+        extra["geo_disagreement"] = True
+    geo["country_code"] = cc.upper()
+    geo["country"] = _ISO3166.get(cc, cc.upper())
+    extra["geo_authority"] = "tor-geoip"
+    pins = _exit_countries(spec)
+    if pins and cc not in pins:
+        extra["exit_outside_pin"] = True
+        extra["pin_error"] = (
+            f"Tor geoip places this exit in {cc.upper()}, outside the pinned ExitNodes"
+        )
+    return geo, extra
+
+
 def _ip_from_payload(payload: Any) -> str:
     if isinstance(payload, dict):
         flat = _flatten_one_level(payload)
@@ -1196,8 +1345,12 @@ def _proxy_from_spec(spec: Any) -> Tuple[Optional[Dict[str, str]], str, str]:
             # socks5h: resolve DNS at the proxy, never locally. A local lookup
             # leaks the query to the host resolver and defeats the point of Tor.
             url = f"socks5h://{auth}{host}:{port}"
-        elif not url.startswith("socks5"):
+        elif not url.lower().startswith("socks5"):
             return None, "", "socks_url must be a socks5:// or socks5h:// URL"
+        # socks5:// resolves the target on this host. socks5h:// resolves it
+        # inside Tor. An explicit URL must not be able to opt back into the leak.
+        if url.lower().startswith("socks5://"):
+            url = "socks5h://" + url[len("socks5://"):]
         return {"http": url, "https": url}, ("Tor" if ptype == "tor" else "SOCKS5 proxy"), ""
 
     return None, "", f"unsupported proxy type '{ptype}'"
@@ -1305,6 +1458,13 @@ def egress_check() -> Any:
         except Exception as exc:
             errors.append(f"geo lookup: {type(exc).__name__}: {str(exc)[:180]}")
 
+    spec = data.get("proxy") if isinstance(data.get("proxy"), dict) else {}
+    geo, tor_geo = _apply_tor_geo(ip, geo, via, spec)
+    if tor_geo.get("geo_authority") == "tor-geoip":
+        geo_source = geo_source or "tor-geoip"
+    if tor_geo.get("exit_outside_pin") and tor_geo.get("pin_error"):
+        errors.append(str(tor_geo["pin_error"]))
+
     return jsonify(
         {
             # ok:false here is HTTP 200 on purpose — the check ran, it just
@@ -1316,6 +1476,10 @@ def egress_check() -> Any:
             "geo": geo,
             "via": via,
             "proxied": proxies is not None,
+            "geo_authority": tor_geo.get("geo_authority") or "",
+            "geo_disagreement": bool(tor_geo.get("geo_disagreement")),
+            "exit_outside_pin": bool(tor_geo.get("exit_outside_pin")),
+            "pin_error": tor_geo.get("pin_error") or "",
             "source": source,
             "geo_source": geo_source,
             "user_agent": ua_used,
@@ -1324,6 +1488,206 @@ def egress_check() -> Any:
             "errors": errors,
         }
     )
+
+
+def _resp_header(resp: Any, name: str) -> str:
+    headers = getattr(resp, "headers", None) or {}
+    getter = getattr(headers, "get", None)
+    if not callable(getter):
+        return ""
+    for key in (name, name.lower(), name.title()):
+        val = getter(key)
+        if val:
+            return str(val).strip()
+    return ""
+
+
+def _ip_literal_blocked(host: str) -> bool:
+    """True when host is an IP that must not be fetched, or is not an IP."""
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    mapped = getattr(addr, "ipv4_mapped", None)
+    if mapped is not None:
+        addr = mapped
+    # is_global is True for multicast, so that has to be rejected on its own.
+    if addr.is_multicast or addr.is_reserved or addr.is_unspecified:
+        return True
+    return not addr.is_global
+
+
+def _media_host_blocked(host: str) -> bool:
+    h = (host or "").strip().lower().rstrip(".")
+    if not h or h in ("localhost", "localhost.localdomain"):
+        return True
+    if any(h.endswith(suffix) for suffix in _INTERNAL_HOST_SUFFIXES):
+        return True
+    try:
+        ipaddress.ip_address(h)
+    except ValueError:
+        # A single-label name has no public suffix. Do not look it up here:
+        # the lookup itself would leave this host.
+        return "." not in h
+    return _ip_literal_blocked(h)
+
+
+def _media_url_problem(url: str) -> str:
+    """Empty when url is an https URL on a public host. Never resolves DNS."""
+    if not isinstance(url, str):
+        return "image URL is not allowed"
+    if any(c in url for c in ("\r", "\n", "\x00")):
+        return "image URL is not allowed"
+    raw = url.strip()
+    if not raw or len(raw) > _MEDIA_MAX_URL:
+        return "image URL is not allowed"
+    parts = urlsplit(raw)
+    if parts.scheme.lower() != "https":
+        return "image URL is not allowed"
+    if parts.username or parts.password or "@" in (parts.netloc or ""):
+        return "image URL is not allowed"
+    host = parts.hostname or ""
+    if _media_host_blocked(host):
+        return "image URL is not allowed"
+    try:
+        port = parts.port
+    except ValueError:
+        return "image URL is not allowed"
+    if port is not None and not (1 <= port <= 65535):
+        return "image URL is not allowed"
+    return ""
+
+
+def _media_user_agent(value: Any) -> str:
+    ua = str(value or "").replace("\x00", "").strip()
+    if any(c in ua for c in ("\r", "\n")):
+        ua = ""
+    ua = ua[:512]
+    return ua or _MEDIA_DEFAULT_UA
+
+
+def _media_read(resp: Any) -> Tuple[Optional[bytes], str]:
+    limit = _MEDIA_MAX_BYTES
+    cl = _resp_header(resp, "Content-Length")
+    if cl:
+        try:
+            if int(cl) > limit:
+                return None, "oversize"
+        except ValueError:
+            pass
+    chunks: List[bytes] = []
+    total = 0
+    for chunk in resp.iter_content(chunk_size=65536):
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > limit:
+            return None, "oversize"
+        chunks.append(chunk)
+    return b"".join(chunks), ""
+
+
+@app.post(_OPERATOR_MEDIA_PATH)
+def tunnel_media() -> Any:
+    """Fetch one image through the campaign proxy and return the bytes.
+
+    Fail closed. No proxy, a private or internal host, a non-image, or an
+    upstream error becomes a generic status and the browser shows initials.
+    The target URL is not written to the log and is not copied into the response.
+    """
+    data = request.get_json(force=True, silent=True) or {}
+    raw_url = data.get("url")
+    if _media_url_problem(raw_url if isinstance(raw_url, str) else ""):
+        return _error_json("image URL is not allowed", 400, "invalid_request")
+
+    proxies, _via, err = _proxy_from_spec(data.get("proxy"))
+    if err or not proxies:
+        return _error_json("campaign proxy is required", 400, "invalid_request")
+
+    try:
+        import requests  # noqa: WPS433 — same lazy import as /tunnel/egress
+    except ImportError:
+        return _error_json(
+            "requests is not installed in this container. Rebuild the ssh-tunnel-api image.",
+            501,
+            "requests_unavailable",
+        )
+
+    # trust_env=False so a container HTTP_PROXY cannot turn "no proxy" into a
+    # direct-looking fetch, and cannot add a second hop beside the one we set.
+    sess = requests.Session()
+    sess.trust_env = False
+    ua = _media_user_agent(data.get("user_agent"))
+    headers = {
+        "User-Agent": ua,
+        "Accept": "image/avif,image/webp,image/png,image/jpeg,image/gif",
+    }
+    timeout = min(20.0, max(2.0, _MEDIA_TIMEOUT))
+    current = str(raw_url).strip()
+    resp = None
+    try:
+        for hop in range(_MEDIA_MAX_HOPS):
+            if _media_url_problem(current):
+                return _error_json("image URL is not allowed", 400, "invalid_request")
+            try:
+                resp = sess.get(
+                    current,
+                    headers=headers,
+                    proxies=proxies,
+                    timeout=timeout,
+                    allow_redirects=False,
+                    stream=True,
+                )
+            except Exception:
+                return _error_json("image host did not return an image", 502, "upstream_error")
+            status = int(getattr(resp, "status_code", 0) or 0)
+            if status in _MEDIA_REDIRECTS:
+                loc = _resp_header(resp, "Location")
+                resp.close()
+                resp = None
+                if not loc or hop == _MEDIA_MAX_HOPS - 1:
+                    return _error_json(
+                        "image host did not return an image", 502, "upstream_error"
+                    )
+                current = urljoin(current, loc)
+                continue
+            if status != 200:
+                resp.close()
+                resp = None
+                return _error_json(
+                    "image host did not return an image", 502, "upstream_error"
+                )
+            ctype = _resp_header(resp, "Content-Type").split(";", 1)[0].strip().lower()
+            if ctype not in _MEDIA_TYPES:
+                resp.close()
+                resp = None
+                return _error_json("response was not an image", 415, "not_image")
+            body, why = _media_read(resp)
+            resp.close()
+            resp = None
+            if why == "oversize":
+                return _error_json("image is larger than 2 MiB", 413, "too_large")
+            if not body:
+                return _error_json(
+                    "image host did not return an image", 502, "upstream_error"
+                )
+            return Response(
+                body,
+                status=200,
+                mimetype=ctype,
+                headers={
+                    "Cache-Control": "private, no-store",
+                    "X-Content-Type-Options": "nosniff",
+                    "Referrer-Policy": "no-referrer",
+                },
+            )
+        return _error_json("image host did not return an image", 502, "upstream_error")
+    finally:
+        if resp is not None:
+            try:
+                resp.close()
+            except Exception:
+                pass
 
 
 @app.get("/health")

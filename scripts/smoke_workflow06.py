@@ -211,13 +211,125 @@ def main() -> int:
     staged_failures = _staged_checks()
     failures += staged_failures
 
+    proxy_failures = _proxy_checks()
+    failures += proxy_failures
+
     print()
     if failures:
         print(f"{failures} FAILURE(S)")
         return 1
     # +5 is the staged-id block in _staged_checks. +1 is the Titus skip above.
-    print(f"smoke_workflow06: all {len(CASES) + len(checks) + 1 + 5} checks passed")
+    # +23 is _proxy_checks (4 detect cases, 7 launch pins, 11 parsers, Nessus).
+    print(f"smoke_workflow06: all {len(CASES) + len(checks) + 1 + 5 + 23} checks passed")
     return 0
+
+
+def _proxy_checks() -> int:
+    """The upload proxy has to survive Detect Format. Launch never sees the webhook."""
+    failures = 0
+    proxy = {"enabled": True, "type": "tor", "socks_url": "socks5h://ssh-tunnel-api:9050"}
+    opsec = {"user_agent": "TestUA/1.0"}
+
+    pasted = run_code_node("Detect Format", [{"json": {"body": {
+        "text": "hello world",
+        "filename": "paste.txt",
+        "sketch_id": "smoke-wf06",
+        "proxy": proxy,
+        "opsec": opsec,
+    }}}])[0]["json"]
+    ok = (
+        pasted.get("accepted") is True
+        and pasted.get("proxy") == proxy
+        and pasted.get("opsec") == opsec
+        and "raw_b64" not in pasted
+    )
+    failures += not ok
+    print(f"[{'PASS' if ok else 'FAIL'}] an accepted upload keeps the campaign proxy")
+    if not ok:
+        print(f"        proxy={pasted.get('proxy')!r} opsec={pasted.get('opsec')!r}")
+
+    bare = run_code_node("Detect Format", [{"json": {"body": {
+        "text": "hello world",
+        "filename": "paste.txt",
+        "sketch_id": "smoke-wf06",
+    }}}])[0]["json"]
+    ok = bare.get("accepted") is True and "proxy" not in bare and "opsec" not in bare
+    failures += not ok
+    print(f"[{'PASS' if ok else 'FAIL'}] an upload with no proxy does not invent one")
+
+    rejected = run_code_node("Detect Format", [{"json": {"body": {
+        "zip_b64": "",
+        "filename": "x.zip",
+        "proxy": proxy,
+        "opsec": opsec,
+        "proxy_note": "not a dict and must not be forwarded",
+    }}}])[0]["json"]
+    ok = (
+        rejected.get("accepted") is False
+        and rejected.get("proxy") == proxy
+        and rejected.get("opsec") == opsec
+        and "raw_b64" not in rejected
+    )
+    failures += not ok
+    print(f"[{'PASS' if ok else 'FAIL'}] a rejected upload still carries the proxy")
+
+    ignored = run_code_node("Detect Format", [{"json": {"body": {
+        "text": "hello world",
+        "filename": "paste.txt",
+        "proxy": "socks5h://ssh-tunnel-api:9050",
+        "opsec": ["nope"],
+    }}}])[0]["json"]
+    ok = ignored.get("accepted") is True and "proxy" not in ignored and "opsec" not in ignored
+    failures += not ok
+    print(f"[{'PASS' if ok else 'FAIL'}] a non-dict proxy envelope is not forwarded")
+
+    launch = CODE["Launch SPOTTER Flow"]
+    pins = [
+        ("_enrich = {'sketch_id': sketch_id}", "Launch builds the enrich body from the sketch"),
+        ("_enrich['proxy'] = _sb['proxy']", "Launch forwards the proxy"),
+        ("_enrich['opsec'] = _sb['opsec']", "Launch forwards the opsec envelope"),
+        ("_n8n_fire('/webhook/enrich-individual', _enrich)", "enrich-individual receives that body"),
+        ("_n8n_fire('/webhook/attack-path-analyze', {'sketch_id': sketch_id})",
+         "attack-path scoring stays sketch-only"),
+    ]
+    for needle, label in pins:
+        ok = needle in launch
+        failures += not ok
+        print(f"[{'PASS' if ok else 'FAIL'}] {label}")
+    ok = "_n8n_fire('/webhook/enrich-individual', {'sketch_id': sketch_id})" not in launch
+    failures += not ok
+    print(f"[{'PASS' if ok else 'FAIL'}] enrich-individual is not fired with only a sketch id")
+    ok = "_n8n_fire('/webhook/attack-path-analyze', _enrich)" not in launch
+    failures += not ok
+    print(f"[{'PASS' if ok else 'FAIL'}] attack-path is not fired with the proxy envelope")
+
+    parsers = {
+        "Parse SharpHound": "summary",
+        "Parse nmap": "result",
+        "Parse Amass": "result",
+        "Parse CSV": "result",
+        "Parse JSON": "result",
+        "Parse PingCastle": "summary",
+        "Parse Text (LLM)": "result",
+        "Parse Process List": "result",
+        "Parse CloudSchism": "summary",
+        "Parse Nessus": "summary",
+        "Parse EyeWitness": "summary",
+    }
+    for name, var in parsers.items():
+        code = CODE[name]
+        ok = (
+            f"{var}['proxy'] = _sb['proxy']" in code
+            and f"{var}['opsec'] = _sb['opsec']" in code
+        )
+        failures += not ok
+        print(f"[{'PASS' if ok else 'FAIL'}] {name} copies the proxy onto its result")
+
+    nessus = CODE["Parse Nessus"]
+    ok = "data=_json.dumps({'sketch_id': sketch_id}).encode()" in nessus
+    failures += not ok
+    print(f"[{'PASS' if ok else 'FAIL'}] Nessus context stays sketch-only")
+    return failures
 
 
 def _staged_checks() -> int:

@@ -94,10 +94,9 @@ class RusLeakClient:
         max_seconds: int = _DEFAULT_MAX_SECONDS,
         reveng_api_key: str = "",
     ):
-        self.proxy_url = (proxy_url or "").strip()
-        self.proxies = (
-            {"http": self.proxy_url, "https": self.proxy_url} if self.proxy_url else None
-        )
+        from spotter_proxy import coerce_remote_dns, proxies_dict
+        self.proxy_url = coerce_remote_dns((proxy_url or "").strip())
+        self.proxies = proxies_dict(self.proxy_url)
         self.user_agent = (user_agent or "").strip() or _DEFAULT_WEB_UA
         self.timeout = timeout or _DEFAULT_TIMEOUT
         self.max_requests = max_requests

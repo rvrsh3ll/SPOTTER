@@ -1,0 +1,93 @@
+{
+  "name": "33 - UI Result Cache",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ui-results",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "c0ffee33-0033-0033-0033-000000000001",
+      "name": "UI Results Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "ui-results"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "python",
+        "pythonCode": "import sys\nsys.path.insert(0, '/data/scripts')\nimport spotter_campaign_acl as acl\nfrom analysis_history import save_ui_result, load_ui_results, UI_RESULT_KINDS\n\n_sb = _items[0].get('json', {}) if _items else {}\n_sb = _sb.get('body', _sb) if isinstance(_sb.get('body'), dict) else _sb\nif not isinstance(_sb, dict):\n    _sb = {}\n\n# The dashboard paints domain recon, analysis, tech inventory, the vuln\n# summary and Site Clone job cards from browser localStorage. That copy dies\n# on a reload or a full quota. This webhook is the copy that survives. Clone\n# cards are also filled from each job's status.json. Cleartext reveals are\n# refused inside save_ui_result.\n_user = acl.caller(_items)\nif not _user:\n    return [{'json': {'ok': False, 'error': 'unauthenticated', 'records': []}}]\n\ncampaign_id = str(_sb.get('campaign_id') or '').strip()\ncamps = acl.read_campaigns()\ncamp = next((c for c in camps if isinstance(c, dict) and str(c.get('id') or '') == campaign_id), None)\nif not camp or not acl.can_read(camp, _user):\n    return [{'json': {'ok': False, 'error': 'not authorised for this campaign', 'records': []}}]\n\naction = str(_sb.get('action') or 'load').strip().lower()\nif action == 'load':\n    kind = str(_sb.get('kind') or '').strip().lower() or None\n    if kind and kind not in UI_RESULT_KINDS:\n        return [{'json': {'ok': False, 'error': 'unknown result kind', 'records': []}}]\n    return [{'json': {'ok': True, 'campaign_id': campaign_id, 'records': load_ui_results(campaign_id, kind)}}]\n\nif action != 'save':\n    return [{'json': {'ok': False, 'error': 'action must be load or save', 'records': []}}]\n\nkind = str(_sb.get('kind') or '').strip().lower()\nkey = str(_sb.get('key') or '').strip()\npayload = _sb.get('payload')\nif kind not in UI_RESULT_KINDS:\n    return [{'json': {'ok': False, 'error': 'unknown result kind', 'records': []}}]\nif not key or payload is None:\n    return [{'json': {'ok': False, 'error': 'key and payload are required', 'records': []}}]\ntry:\n    saved = save_ui_result(campaign_id, kind, key, payload, merge=bool(_sb.get('merge')))\nexcept ValueError as exc:\n    return [{'json': {'ok': False, 'error': str(exc)[:200], 'records': []}}]\nif not saved:\n    return [{'json': {'ok': False, 'error': 'result was not stored', 'records': []}}]\nreturn [{'json': {'ok': True, 'campaign_id': campaign_id, 'kind': kind, 'key': key}}]\n"
+      },
+      "id": "c0ffee33-0033-0033-0033-000000000002",
+      "name": "Read or Write Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}"
+      },
+      "id": "c0ffee33-0033-0033-0033-000000000003",
+      "name": "Return Result",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        480,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "UI Results Webhook": {
+      "main": [
+        [
+          {
+            "node": "Read or Write Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read or Write Result": {
+      "main": [
+        [
+          {
+            "node": "Return Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "c0ffee33-0033-0033-0033-ffffffffffff",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "notes": "POST /webhook/ui-results {action:'load'|'save', campaign_id, kind?, key?, payload?, merge?}. Durable copy of results the dashboard displayed (domain-recon, analysis, tech-intel, vuln-scan) so a reload paints them again when browser localStorage does not. Campaign ACL matches the other webhooks. Cleartext credential reveals are refused. Returns {ok, records} on load."
+  },
+  "id": "spotter-workflow-33",
+  "tags": [
+    {
+      "name": "SPOTTER"
+    },
+    {
+      "name": "Analysis"
+    }
+  ]
+}

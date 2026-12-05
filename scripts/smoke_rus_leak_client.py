@@ -66,7 +66,8 @@ def test_client_instantiation():
     check("results has keys", set(c.results.keys()) == {"reveng", "phone_lookups"})
 
     c2 = RusLeakClient(proxy_url="socks5://proxy:1080", reveng_api_key="test-key")
-    check("custom proxy set", c2.proxy_url == "socks5://proxy:1080")
+    check("custom proxy coerced to remote DNS", c2.proxy_url == "socks5h://proxy:1080"
+          and c2.proxies == {"http": "socks5h://proxy:1080", "https": "socks5h://proxy:1080"})
     check("custom api key", c2.reveng_api_key == "test-key")
 
 

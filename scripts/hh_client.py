@@ -197,10 +197,9 @@ class HHClient:
         self.requested_mode = requested
         self.mode = self._resolve_mode(requested)
 
-        self.proxy_url = (proxy_url or "").strip()
-        self.proxies = (
-            {"http": self.proxy_url, "https": self.proxy_url} if self.proxy_url else None
-        )
+        from spotter_proxy import coerce_remote_dns, proxies_dict
+        self.proxy_url = coerce_remote_dns((proxy_url or "").strip())
+        self.proxies = proxies_dict(self.proxy_url)
         # The operator's opsec UA wins on the scrape path only if they set one;
         # the API path has its own mandatory header with a different format.
         self.user_agent = (user_agent or "").strip()

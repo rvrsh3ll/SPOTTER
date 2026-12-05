@@ -5,14 +5,16 @@ Intended to run inside the site-clone-api container (Debian + httrack), or
 anywhere `httrack` is on PATH. Never prints secrets. Only http(s) start URLs
 are accepted.
 
-HTTrack flags used (see httrack --help):
-  -r N            max recursion depth
-  -%e N           external depth (0 = stay on start host)
+HTTrack flags used (see httrack --help). 3.49 does not take the next
+argv token as the value of a short option: `httrack URL -r 2` mirrors a
+second URL named "2". Numeric values are glued on (`-r2`, `--max-time=300`).
+  -rN             max recursion depth
+  -%eN            external depth (0 = stay on start host)
   -s0 / -s2       ignore / follow robots.txt
-  -T N            I/O timeout seconds
-  --max-time N    overall job time
-  -M N            max mirror size in bytes
-  -#N             max number of files (when supported)
+  -TN             I/O timeout seconds
+  --max-time=N    overall job time
+  -MN             max mirror size in bytes
+  -#LN            max number of links (not --max-files, which is a byte cap)
   -F UA           User-Agent
   -P host:port    HTTP proxy (OPSEC off only; bookworm HTTrack 3.49.4
                   leaks HTTPS DNS/connect with -P, so OPSEC uses proxychains4)
@@ -26,6 +28,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import subprocess
@@ -41,6 +44,7 @@ from site_clone_dns import (
     normalize_proxy,
     plan_job_dns,
     preflight_resolve,
+    probe_origin,
     public_dns,
     start_stub,
     stop_stub,
@@ -248,18 +252,53 @@ def collect_httrack_logs(job_dir: Path, mirror: Path | None = None) -> str:
     return "\n".join(chunks)
 
 
-def httrack_log_tail(text: str, max_lines: int = 16, max_chars: int = 700) -> str:
+_HTTRACK_NOISE = re.compile(
+    r"^(?:"
+    r"HTTrack\d|httrack\s|mirroring\s|Mirror launched|WARNING!|"
+    r"It might be a good idea|Information, Warnings|"
+    r"note:\s|such as username|do not share these|"
+    r"\(httrack\s"
+    r")",
+    re.I,
+)
+
+
+def _useful_httrack_lines(text: str) -> list[str]:
+    """Drop HTTrack's command echo and privacy banner. Keep real events."""
     lines = []
     for raw in (text or "").splitlines():
         ln = raw.strip()
-        if not ln:
+        if not ln or _HTTRACK_NOISE.match(ln):
+            continue
+        low = ln.lower()
+        if "sensitive information" in low or "bypassing security limits" in low:
             continue
         lines.append(ln[:240])
+    return lines
+
+
+def httrack_log_tail(text: str, max_lines: int = 8, max_chars: int = 500) -> str:
+    lines = _useful_httrack_lines(text)
+    if not lines:
+        return ""
     tail = lines[-max_lines:]
     out = " | ".join(tail)
     if len(out) > max_chars:
         out = out[-max_chars:]
     return out.strip()
+
+
+def _log_tail_is_only_the_cap(tail: str) -> bool:
+    if not tail:
+        return True
+    for part in tail.split("|"):
+        low = part.strip().lower()
+        if not low:
+            continue
+        if "seconds passed" in low or "giving up" in low or "exit requested" in low:
+            continue
+        return False
+    return True
 
 
 def classify_httrack_failure(
@@ -271,9 +310,25 @@ def classify_httrack_failure(
     """Human-readable reason when HTTrack wrote no files, including a log tail."""
     low = (log_text or "").lower()
     tail = httrack_log_tail(log_text)
-    if timed_out:
-        summary = "clone timed out or hit a cap"
-        prefix = summary
+    stalled = bool(re.search(r"more than \d+ seconds passed|giving up", low))
+    has_specific = bool(re.search(
+        r"user-agent length too long|disallowed by robots|forbidden by robots|"
+        r"\b403\b|access denied|connection refused|connect refused|"
+        r"network is unreachable|no route to host|could not connect|"
+        r"unable to connect|connect failed|unrecognized option|unknown option|"
+        r"invalid option|certificate|handshake",
+        low,
+    ))
+    # A proxy connect that never sends bytes looks like a clean max-time
+    # give-up: no HTTP status, no per-link error, then our SIGKILL (-9).
+    if (timed_out or stalled) and used_proxy and not has_specific:
+        prefix = (
+            "no data from the site via the SOCKS/TOR proxy before the time cap. "
+            "The connection was accepted and then stalled. "
+            "Pick another Tor exit country in Infrastructure and retry"
+        )
+    elif timed_out:
+        prefix = "clone timed out or hit a cap"
     elif "user-agent length too long" in low:
         summary = (
             "HTTrack rejected the User-Agent as too long "
@@ -323,9 +378,10 @@ def classify_httrack_failure(
     else:
         prefix = "HTTrack fetched no files"
 
-    if exit_code not in (None, 0):
+    # -9 / -15 are the cap's own SIGKILL / SIGTERM, not an HTTrack crash.
+    if exit_code not in (None, 0, -9, -15):
         prefix = prefix + " (exit %s)" % exit_code
-    if tail:
+    if tail and not _log_tail_is_only_the_cap(tail):
         prefix = prefix.rstrip(".") + ". Last log: " + tail
     return prefix[:800]
 
@@ -333,34 +389,37 @@ def classify_httrack_failure(
 def build_httrack_argv(url: str, out_dir: Path, options: dict[str, Any],
                        user_agent: str = "", proxy: dict[str, Any] | None = None) -> list[str]:
     out_dir.mkdir(parents=True, exist_ok=True)
+    # Short options must carry their value in the same argv element. A bare
+    # number is another URL: the supercam.aero jobs mirrored "2", "20",
+    # "104857600" and "0" and then sat on those sockets.
     argv = [
         "httrack", url,
         "-O", str(out_dir),
-        "-r", str(options["max_depth"]),
-        "-T", str(options["connect_timeout"]),
-        "--max-time", str(options["max_time"]),
-        "-M", str(options["max_bytes"]),
+        "-r%s" % options["max_depth"],
+        "-T%s" % options["connect_timeout"],
+        "--max-time=%s" % options["max_time"],
+        "-M%s" % options["max_bytes"],
         "-s2" if options["robots"] else "-s0",
         "-c8",
         "-q",
         "-%f",
         "--disable-security-limits",
+        # --max-files is `mN`, the max byte length of a non-HTML file, not a
+        # file count. -#L is the link cap. The loop below also enforces both.
+        "-#L%s" % options["max_files"],
     ]
-    # File cap: newer HTTrack accepts -#N as "maximum number of connections" in
-    # some builds and --max-files in others. We also enforce it after the run.
-    argv += ["--max-files", str(options["max_files"])]
 
     if options["same_host"] and options["external"] == "none":
-        argv += ["-%e", "0"]
+        argv += ["-%e0"]
     elif options["external"] == "same_registrable":
         host = urlparse(url).hostname or ""
         root = _registrable(host)
         if root:
-            argv += ["-%e", "1", "+*." + root + "/*"]
+            argv += ["-%e1", "+*." + root + "/*"]
         else:
-            argv += ["-%e", "0"]
+            argv += ["-%e0"]
     else:
-        argv += ["-%e", "1"]
+        argv += ["-%e1"]
 
     # Exclude classes the operator turned off. HTTrack filters are suffix-based.
     if not options["include_images"]:
@@ -411,7 +470,9 @@ def count_tree_files(root: Path) -> tuple[int, int]:
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d != "hts-cache"]
         for name in filenames:
-            if name.startswith("hts-"):
+            # hts-* is HTTrack's own log/cache. *.tmp is an unfinished
+            # download; counting it makes a killed mirror look successful.
+            if name.startswith("hts-") or name.endswith(".tmp"):
                 continue
             p = Path(dirpath) / name
             try:
@@ -488,6 +549,124 @@ def _analyze_job(
     report["ocr"] = _public_ocr(ocr_meta)
     report["warnings"] = warnings
     return report, deobf_meta, warnings
+
+
+def _terminate_process_group(proc: subprocess.Popen, grace: float = 2.0) -> None:
+    """Stop a start_new_session child. SIGTERM, then SIGKILL after grace."""
+    if proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except (OSError, ProcessLookupError):
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+    try:
+        proc.wait(timeout=grace)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    if proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (OSError, ProcessLookupError):
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    try:
+        proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _drain_stdout(stdout, chunks: list[bytes]) -> bool:
+    """Read buffered stdout without blocking. True when the pipe is at EOF."""
+    if stdout is None:
+        return True
+    fd = stdout.fileno()
+    while True:
+        try:
+            chunk = os.read(fd, 65536)
+        except BlockingIOError:
+            return False
+        except OSError:
+            return True
+        if not chunk:
+            return True
+        chunks.append(chunk)
+
+
+def _wait_clone_process(
+    proc: subprocess.Popen,
+    mirror: Path,
+    options: dict[str, Any],
+    started: float,
+    progress_cb: Any,
+    output_chunks: list[bytes],
+    grace: float = 15.0,
+    poll_seconds: float = 0.5,
+    extra: dict[str, Any] | None = None,
+) -> bool:
+    """Wait for HTTrack. A silent pipe must not postpone the wall-clock kill.
+
+    readline() blocks until a newline. After HTTrack logs "giving up" it can
+    sit forever on a Tor socket and write nothing, so the deadline behind
+    that read never runs. select() plus a non-blocking drain wakes on silence.
+    Returns True when the job was stopped for time or size.
+    """
+    timed_out = False
+    deadline = started + float(options["max_time"]) + grace
+    stdout = proc.stdout
+    eof = stdout is None
+    if stdout is not None:
+        os.set_blocking(stdout.fileno(), False)
+    while True:
+        if proc.poll() is not None:
+            if not eof:
+                _drain_stdout(stdout, output_chunks)
+            break
+        now = time.time()
+        if now >= deadline:
+            timed_out = True
+            _terminate_process_group(proc)
+            if not eof:
+                _drain_stdout(stdout, output_chunks)
+            break
+        remaining = deadline - now
+        if stdout is not None and not eof:
+            wait = min(poll_seconds, max(0.05, remaining))
+            ready, _, _ = select.select([stdout], [], [], wait)
+            if ready:
+                eof = _drain_stdout(stdout, output_chunks)
+        else:
+            time.sleep(min(poll_seconds, max(0.05, remaining)))
+        files, nbytes = count_tree_files(mirror)
+        if progress_cb:
+            try:
+                payload = {
+                    "files": files, "bytes": nbytes,
+                    "elapsed": int(time.time() - started),
+                }
+                if extra:
+                    payload.update(extra)
+                progress_cb(payload)
+            except KeyboardInterrupt:
+                _terminate_process_group(proc)
+                raise
+            except Exception:
+                pass
+        if files > options["max_files"] or nbytes > options["max_bytes"]:
+            timed_out = True
+            _terminate_process_group(proc)
+            if not eof:
+                _drain_stdout(stdout, output_chunks)
+            break
+    if proc.poll() is None:
+        _terminate_process_group(proc)
+    return timed_out
 
 
 def run_clone(
@@ -604,11 +783,40 @@ def run_clone(
             except Exception:
                 pass
 
+        # Only the proxychains path needs this. There, a SOCKS connect that
+        # then sends nothing looks live to HTTrack, so -T never fires and the
+        # mirror waits out --max-time. Direct clones keep HTTrack's own timeout.
+        if plan.get("use_proxychains"):
+            if progress_cb:
+                try:
+                    progress_cb({"stage": "probe", "dns": dns, "files": 0, "bytes": 0,
+                                 "elapsed": int(time.time() - started)})
+                except Exception:
+                    pass
+            probe_ok, probe_err = probe_origin(
+                url, list(plan.get("prefix") or []),
+                timeout=min(float(options["connect_timeout"]), 25.0),
+                env=env, via=str(plan.get("via") or ""),
+            )
+        else:
+            probe_ok, probe_err = True, ""
+        if not probe_ok:
+            warnings = [ua_warn] if ua_warn else []
+            if pf_err:
+                warnings.append("DNS preflight: " + pf_err)
+            return {
+                "ok": False, "error": probe_err, "url": url,
+                "options": {k: options[k] for k in DEFAULTS},
+                "dns": dns, "warnings": warnings,
+                "files": 0, "bytes": 0,
+                "elapsed_seconds": round(time.time() - started, 1),
+            }
+
         cmd = list(plan.get("prefix") or []) + argv
         try:
             proc = subprocess.Popen(
                 cmd, cwd=str(job_dir), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                env=env, start_new_session=True,
+                env=env, start_new_session=True, bufsize=0,
             )
         except FileNotFoundError:
             return {
@@ -619,44 +827,10 @@ def run_clone(
         output_chunks: list[bytes] = []
         timed_out = False
         try:
-            deadline = started + options["max_time"] + 15
-            while True:
-                if proc.poll() is not None:
-                    rest = proc.stdout.read() if proc.stdout else b""
-                    if rest:
-                        output_chunks.append(rest)
-                    break
-                if time.time() > deadline:
-                    timed_out = True
-                    try:
-                        os.killpg(proc.pid, signal.SIGTERM)
-                        time.sleep(2)
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except OSError:
-                        proc.kill()
-                    break
-                line = proc.stdout.readline() if proc.stdout else b""
-                if line:
-                    output_chunks.append(line)
-                files, nbytes = count_tree_files(mirror)
-                if progress_cb:
-                    try:
-                        progress_cb({
-                            "files": files, "bytes": nbytes,
-                            "elapsed": int(time.time() - started),
-                            "dns": dns,
-                        })
-                    except Exception:
-                        pass
-                if files > options["max_files"] or nbytes > options["max_bytes"]:
-                    timed_out = True
-                    try:
-                        os.killpg(proc.pid, signal.SIGTERM)
-                    except OSError:
-                        proc.kill()
-                    break
-                if not line:
-                    time.sleep(0.4)
+            timed_out = _wait_clone_process(
+                proc, mirror, options, started, progress_cb, output_chunks,
+                extra={"dns": dns},
+            )
         finally:
             try:
                 log_path.write_bytes(b"".join(output_chunks)[-200_000:])

@@ -189,14 +189,38 @@ def _parse_li_title(og_title: str) -> dict:
 
 # ── Search backends ───────────────────────────────────────────────────────────
 
-def _search_serpapi(query: str) -> list[dict]:
+def _coerce_remote_dns(url: str) -> str:
+    """socks5:// resolves DNS here. socks5h:// resolves it at the proxy.
+
+    Kept in step with scripts/spotter_proxy.coerce_remote_dns. This image does
+    not mount that module.
+    """
+    raw = (url or "").strip()
+    if raw.lower().startswith("socks5://"):
+        return "socks5h://" + raw[len("socks5://"):]
+    if raw.lower().startswith("socks4://"):
+        return "socks4a://" + raw[len("socks4://"):]
+    return raw
+
+
+def _headers(ua: str = "", extra: Optional[dict] = None) -> dict:
+    headers = dict(_HEADERS_BASE)
+    if ua:
+        headers["User-Agent"] = ua
+    if extra:
+        headers.update(extra)
+    return headers
+
+
+def _search_serpapi(query: str, proxies=None, ua: str = "") -> list[dict]:
     """Search via SerpAPI — returns list of {url, title, snippet}."""
     try:
         r = requests.get(
             "https://serpapi.com/search.json",
             params={"q": query, "api_key": SERP_API_KEY, "num": 5, "gl": "us", "hl": "en"},
             timeout=LI_TIMEOUT,
-            headers={"User-Agent": _BROWSER_UA},
+            headers={"User-Agent": ua or _BROWSER_UA},
+            proxies=proxies,
         )
         r.raise_for_status()
         results = []
@@ -213,14 +237,15 @@ def _search_serpapi(query: str) -> list[dict]:
         return []
 
 
-def _search_duckduckgo(query: str) -> list[dict]:
+def _search_duckduckgo(query: str, proxies=None, ua: str = "") -> list[dict]:
     """Search DuckDuckGo HTML — no API key needed."""
     try:
         resp = requests.get(
             "https://html.duckduckgo.com/html/",
             params={"q": query, "kl": "us-en"},
-            headers=_HEADERS_BASE,
+            headers=_headers(ua),
             timeout=LI_TIMEOUT,
+            proxies=proxies,
         )
         resp.raise_for_status()
         soup = BeautifulSoup(resp.text, "html.parser")
@@ -249,14 +274,15 @@ def _search_duckduckgo(query: str) -> list[dict]:
         return []
 
 
-def _search_bing(query: str) -> list[dict]:
+def _search_bing(query: str, proxies=None, ua: str = "") -> list[dict]:
     """Search Bing HTML — fallback."""
     try:
         resp = requests.get(
             "https://www.bing.com/search",
             params={"q": query, "setlang": "en"},
-            headers={**_HEADERS_BASE, "Accept": "text/html"},
+            headers=_headers(ua, {"Accept": "text/html"}),
             timeout=LI_TIMEOUT,
+            proxies=proxies,
         )
         resp.raise_for_status()
         soup = BeautifulSoup(resp.text, "html.parser")
@@ -291,7 +317,7 @@ def _is_real_photo(u: str) -> bool:
     return "media.licdn.com" in u or "displayphoto" in u
 
 
-def _fetch_profile_meta(url: str) -> dict:
+def _fetch_profile_meta(url: str, proxies=None, ua: str = "") -> dict:
     """
     Fetch the public LinkedIn profile page and extract og:title → display_name,
     job_title, employer and og:image → photo_url.
@@ -307,9 +333,10 @@ def _fetch_profile_meta(url: str) -> dict:
         try:
             resp = requests.get(
                 url,
-                headers={**_HEADERS_BASE, "Accept": "text/html"},
+                headers=_headers(ua, {"Accept": "text/html"}),
                 timeout=LI_TIMEOUT,
                 allow_redirects=True,
+                proxies=proxies,
             )
             # 999 (LinkedIn's bot block), 429, 403 → we're rate-limited; further
             # retries only deepen the block, so stop and return what we have.
@@ -357,6 +384,8 @@ def _find_best_match(
     company: Optional[str],
     location: Optional[str],
     linkedin_url: Optional[str],
+    proxies=None,
+    ua: str = "",
 ) -> Optional[dict]:
     """
     Search all backends, score every candidate, return the best above threshold.
@@ -375,15 +404,15 @@ def _find_best_match(
         query = _build_query(full_name, company, location)
 
         if SERP_API_KEY:
-            candidates = _search_serpapi(query)
+            candidates = _search_serpapi(query, proxies, ua)
             time.sleep(0.3)
 
         if not candidates:
-            candidates = _search_duckduckgo(query)
+            candidates = _search_duckduckgo(query, proxies, ua)
             time.sleep(0.5)
 
         if not candidates:
-            candidates = _search_bing(query)
+            candidates = _search_bing(query, proxies, ua)
 
     if not candidates:
         return None
@@ -406,7 +435,7 @@ def _find_best_match(
     # Optionally enrich with profile page metadata
     profile_meta: dict = {}
     if FETCH_PROFILE:
-        profile_meta = _fetch_profile_meta(best["url"])
+        profile_meta = _fetch_profile_meta(best["url"], proxies, ua)
 
     # Merge: prefer profile_meta values (more authoritative), fall back to
     # what we parsed from the search snippet title
@@ -440,11 +469,14 @@ def lookup():
     company      = (body.get("company") or "").strip() or None
     location     = (body.get("location") or "").strip() or None
     linkedin_url = (body.get("linkedin_url") or "").strip() or None
+    proxy_url = _coerce_remote_dns(body.get("proxy_url") or "")
+    ua = (body.get("user_agent") or "").strip()[:256]
+    proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else None
 
     if not full_name:
         return jsonify({"error": "full_name is required"}), 400
 
-    match = _find_best_match(full_name, email, company, location, linkedin_url)
+    match = _find_best_match(full_name, email, company, location, linkedin_url, proxies, ua)
 
     if match is None:
         return jsonify({

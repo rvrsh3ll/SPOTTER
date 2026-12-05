@@ -71,10 +71,10 @@ def test_client_instantiation():
     check("results has all keys", set(c.results.keys()) == {"egrul", "rupep", "procurement", "courts", "bailiffs"})
 
     c2 = RusCorporateClient(proxy_url="socks5://proxy:1080", timeout=30, max_requests=10)
-    check("custom proxy set", c2.proxy_url == "socks5://proxy:1080")
+    check("custom proxy coerced to remote DNS", c2.proxy_url == "socks5h://proxy:1080")
     check("custom timeout", c2.timeout == 30)
     check("custom max_requests", c2.max_requests == 10)
-    check("proxies dict built", c2.proxies == {"http": "socks5://proxy:1080", "https": "socks5://proxy:1080"})
+    check("proxies dict built", c2.proxies == {"http": "socks5h://proxy:1080", "https": "socks5h://proxy:1080"})
 
 
 def test_budget_tracking():

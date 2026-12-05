@@ -52,11 +52,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
    every request so the tests can assert on what was actually sent. */
 const COUNTRIES = {
   ok: true, source: '/usr/share/tor/geoip', count: 4,
+  // Deliberately not alphabetical. The panel must sort by name itself.
   countries: [
+    { code: 'us', name: 'United States' },
+    { code: 'ro', name: 'Romania' },
     { code: 'de', name: 'Germany' },
     { code: 'nl', name: 'Netherlands' },
-    { code: 'ro', name: 'Romania' },
-    { code: 'us', name: 'United States' },
   ],
 };
 
@@ -179,6 +180,13 @@ async function main() {
   ok(d.getElementById('infra-tor-entry').options.length > 10,
      'entry select is populated from the fallback catalogue',
      d.getElementById('infra-tor-entry').options.length);
+  const fbLabels = Array.from(d.getElementById('infra-tor-entry').options).map(o => o.textContent);
+  const fbSorted = fbLabels.slice().sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }));
+  ok(fbLabels.join('\n') === fbSorted.join('\n'),
+     'fallback Tor countries are alphabetical by name',
+     fbLabels.slice(0, 5).join(', '));
+  ok(fbLabels[0].startsWith('Australia') && fbLabels[1].startsWith('Austria'),
+     'Australia precedes Austria', fbLabels.slice(0, 3).join(', '));
 
   /* ── Step 3: tab open — live catalogue + egress check ──────────────── */
   section('Step 3 — opening the tab');
@@ -199,6 +207,12 @@ async function main() {
   ok(entrySel.options.length === 4, 'catalogue replaced the fallback list', entrySel.options.length);
   ok(entrySel.options[0].value === 'de' && /Germany \(DE\)/.test(entrySel.options[0].textContent),
      'options are code-valued and name-labelled', entrySel.options[0].textContent);
+  const liveLabels = Array.from(entrySel.options).map(o => o.textContent);
+  ok(liveLabels.join('|') === 'Germany (DE)|Netherlands (NL)|Romania (RO)|United States (US)',
+     'live Tor catalogue is alphabetical by country name', liveLabels.join('|'));
+  const exitLabels = Array.from(d.getElementById('infra-tor-exit').options).map(o => o.textContent);
+  ok(exitLabels.join('|') === liveLabels.join('|'),
+     'exit country select uses the same order', exitLabels.join('|'));
 
   const egIp = d.getElementById('infra-egress-ip');
   ok(/198\.51\.100\.7/.test(egIp.textContent), 'egress strip shows the IP', egIp.textContent);
@@ -460,6 +474,45 @@ async function main() {
   ok(/ConnectTimeout/.test(d.getElementById('infra-egress-meta').textContent),
      'and surfaces the underlying reason, not a generic message',
      d.getElementById('infra-egress-meta').textContent);
+
+  w.fetch = makeStub(w, [], {
+    egress: { ok: true, error: '', ip: '203.0.113.9',
+              geo: { country: 'United Arab Emirates', country_code: 'AE', asn: 'AS1' },
+              via: 'Tor', proxied: true, source: 'https://ifconfig.co/json',
+              geo_authority: 'tor-geoip', geo_disagreement: true, exit_outside_pin: false,
+              pin_error: '', user_agent: 'curl/8.5.0', errors: [] },
+  });
+  await w.infraRefreshEgress(true);
+  await sleep(20);
+  ok(!/st-err|st-warn/.test(egress.className),
+     'a proxied exit inside the pin stays green when the vendor disagreed', egress.className);
+  ok(/United Arab Emirates/.test(d.getElementById('infra-egress-meta').textContent),
+     'the strip shows the Tor country, not the vendor country',
+     d.getElementById('infra-egress-meta').textContent);
+  ok(/Tor geoip/.test(d.getElementById('infra-egress-meta').textContent),
+     'and says the lookup source disagreed',
+     d.getElementById('infra-egress-meta').textContent);
+  ok(!/OUTSIDE PIN|DIRECT/.test(d.getElementById('infra-egress-ip').textContent),
+     'an in-pin exit is not labelled as a miss',
+     d.getElementById('infra-egress-ip').textContent);
+
+  w.fetch = makeStub(w, [], {
+    egress: { ok: true, error: '', ip: '203.0.113.10',
+              geo: { country: 'United States', country_code: 'US' },
+              via: 'Tor', proxied: true, source: 'https://ifconfig.co/json',
+              geo_authority: 'tor-geoip', geo_disagreement: false, exit_outside_pin: true,
+              pin_error: 'Tor geoip places this exit in US, outside the pinned ExitNodes',
+              user_agent: 'curl/8.5.0', errors: [] },
+  });
+  await w.infraRefreshEgress(true);
+  await sleep(20);
+  ok(/OUTSIDE PIN/.test(d.getElementById('infra-egress-ip').textContent),
+     'an exit outside the pinned set is labelled',
+     d.getElementById('infra-egress-ip').textContent);
+  ok(/st-err/.test(egress.className),
+     'and rendered as an error, not a green proxied check', egress.className);
+  ok(/outside the pinned/.test(d.getElementById('infra-egress-meta').textContent),
+     'the reason names the pin', d.getElementById('infra-egress-meta').textContent);
 
   /* ── Step 9: Tor control plane ─────────────────────────────────────── */
   section('Step 9 — Tor start/stop');
@@ -800,7 +853,212 @@ async function main() {
   ok(passEl.disabled === false,
      'with the passphrase box live, from the upload response rather than the stale listing');
 
+  /* Login paints the form before syncCampaignsOnBoot adopts a campaign, and
+     Activate never opened the Infrastructure tab. Both go through
+     refreshScopedViews(). A same-campaign refresh (objectives, sketch) must
+     not wipe an edit that has not been saved. */
+  section('Campaign switch reloads the proxy profile');
+  const campA = { id: 'camp-a', name: 'Alpha', created: '2026-01-01T00:00:00Z' };
+  const campB = { id: 'camp-b', name: 'Bravo', created: '2026-01-02T00:00:00Z' };
+  w.localStorage.setItem('s.campaigns', JSON.stringify([campA, campB]));
+  w.localStorage.setItem('s.infrastructure::camp-a', JSON.stringify({
+    enabled: true, proxyType: 'tor',
+    torSocksHost: 'ssh-tunnel-api', torSocksPort: '9050',
+    torEntryCountries: ['de'], torExitCountries: ['nl'], torStrictNodes: true,
+  }));
+  w.localStorage.setItem('s.infrastructure::camp-b', JSON.stringify({
+    enabled: true, proxyType: 'http', httpProxyUrl: 'http://proxy.example:8080',
+  }));
+  // What boot paints when this browser has not adopted a campaign yet.
+  w.setActiveCamp(null);
+  w.localStorage.setItem('s.infrastructure::_default', JSON.stringify({
+    enabled: true, proxyType: 'socks5', socksHost: 'stale.example', socksPort: '1080',
+  }));
+  w.infraLoadForm({ resetSecrets: true });
+  ok(d.getElementById('infra-proxy-type').value === 'socks5',
+     'before login adopts a campaign the form shows the pre-sync profile',
+     d.getElementById('infra-proxy-type').value);
+  ok(d.getElementById('infra-socks-host').value === 'stale.example',
+     'including that profile\'s host', d.getElementById('infra-socks-host').value);
+
+  w.setActiveCamp(campA);
+  w.refreshScopedViews();
+  ok(d.getElementById('infra-proxy-type').value === 'tor',
+     'adopting the campaign reloads its proxy type without opening the tab',
+     d.getElementById('infra-proxy-type').value);
+  ok(d.getElementById('infra-tor-block').style.display === '', 'tor block is shown');
+  ok(d.getElementById('infra-enabled').checked === true, 'enabled flag reloads');
+  await sleep(40);
+  ok(JSON.stringify(w.infraCcSelected('infra-tor-entry')) === '["de"]',
+     'entry countries reload with the profile',
+     JSON.stringify(w.infraCcSelected('infra-tor-entry')));
+  ok(JSON.stringify(w.infraCcSelected('infra-tor-exit')) === '["nl"]',
+     'exit countries reload with the profile',
+     JSON.stringify(w.infraCcSelected('infra-tor-exit')));
+  ok(d.getElementById('infra-tor-strict').checked === true, 'strict nodes reloads');
+
+  d.getElementById('infra-ssh-key-pass').value = 'secret-a';
+  w.activateCamp('camp-b');
+  ok(d.getElementById('infra-proxy-type').value === 'http',
+     'Activate reloads the other campaign\'s proxy type',
+     d.getElementById('infra-proxy-type').value);
+  ok(d.getElementById('infra-http-url').value === 'http://proxy.example:8080',
+     'and its proxy URL', d.getElementById('infra-http-url').value);
+  ok(d.getElementById('infra-http-block').style.display === '', 'http block is shown',
+     d.getElementById('infra-http-block').style.display);
+  ok(d.getElementById('infra-ssh-key-pass').value === '',
+     'the previous campaign\'s passphrase does not carry over');
+  await sleep(40);
+  ok(JSON.stringify(w.infraCcSelected('infra-tor-entry')) === '[]',
+     'the previous campaign\'s entry countries do not stay selected',
+     JSON.stringify(w.infraCcSelected('infra-tor-entry')));
+
+  d.getElementById('infra-http-url').value = 'http://unsaved.example:9';
+  d.getElementById('infra-ssh-key-pass').value = 'secret-b';
+  w.refreshScopedViews();
+  ok(d.getElementById('infra-http-url').value === 'http://unsaved.example:9',
+     'a same-campaign refresh leaves an unsaved proxy edit alone',
+     d.getElementById('infra-http-url').value);
+  ok(d.getElementById('infra-ssh-key-pass').value === 'secret-b',
+     'and leaves a passphrase typed for this campaign alone');
+
+  w.sw('infra');
+  ok(d.getElementById('infra-ssh-key-pass').value === 'secret-b',
+     'opening the tab still does not clear that passphrase');
+  ok(d.getElementById('infra-http-url').value === 'http://proxy.example:8080',
+     'opening the tab reloads the saved URL', d.getElementById('infra-http-url').value);
+
+  /* A's country restore is still in flight when B paints. When that fetch
+     later returns it must not write A's countries onto B's form. */
+  w.eval('_infraCountries = null; _infraCountriesPromise = null;');
+  let releaseStaleCountries = null;
+  let countryFetches = 0;
+  const baseFetch = makeStub(w, []);
+  w.fetch = async (url, opts) => {
+    if (/tor\/countries$/.test(url)) {
+      countryFetches++;
+      if (countryFetches === 1) {
+        return new Promise(resolve => {
+          releaseStaleCountries = () => resolve(baseFetch(url, opts));
+        });
+      }
+    }
+    return baseFetch(url, opts);
+  };
+  w.setActiveCamp(campA);
+  w.infraLoadForm();
+  ok(typeof releaseStaleCountries === 'function', 'first country catalogue fetch is still open');
+  w.eval('_infraCountries = ' + JSON.stringify(COUNTRIES.countries) + '; _infraCountriesPromise = null;');
+  w.setActiveCamp(campB);
+  w.refreshScopedViews();
+  await sleep(20);
+  ok(d.getElementById('infra-proxy-type').value === 'http',
+     'the second load is on screen while the first catalogue fetch is open',
+     d.getElementById('infra-proxy-type').value);
+  releaseStaleCountries();
+  await sleep(20);
+  ok(d.getElementById('infra-proxy-type').value === 'http',
+     'the late catalogue response leaves the new proxy type alone',
+     d.getElementById('infra-proxy-type').value);
+  ok(d.getElementById('infra-http-url').value === 'http://proxy.example:8080',
+     'and leaves the new proxy URL alone', d.getElementById('infra-http-url').value);
+  ok(JSON.stringify(w.infraCcSelected('infra-tor-entry')) === '[]',
+     'and does not restore the previous campaign\'s entry countries',
+     JSON.stringify(w.infraCcSelected('infra-tor-entry')));
+
   w.eval('clearTimeout(_infraTorPoll)');   // stop the bootstrap watcher
+
+  section('upload and dossier photos use the campaign proxy');
+  const page = fs.readFileSync(INDEX, 'utf8');
+  ok(page.includes('withInfraPayload({ staged_id: stagedId, filename: pendingFile.name, context: ctx })'),
+     'a chunked upload body carries the proxy envelope');
+  ok(page.includes('withInfraPayload({ zip_b64: b64, filename: pendingFile.name, context: ctx })'),
+     'a small-file upload body carries the proxy envelope');
+  ok(page.includes("withInfraPayload({ text, filename:'paste.txt', context: ctx })"),
+     'a paste upload body carries the proxy envelope');
+  ok(!page.includes('src="${esc(_photo.url)}"'),
+     'the dossier photo img does not use the remote URL as its src');
+  ok(page.includes('function _loadProxiedAvatar'),
+     'dossier photos are loaded by the proxy helper');
+  ok(page.includes("infraUrl('tunnel/media')"),
+     'that helper posts to the tunnel media route');
+
+  if (!w.URL.createObjectURL) {
+    w.URL.createObjectURL = () => 'blob:smoke/avatar';
+    w.URL.revokeObjectURL = () => {};
+  }
+  const mediaCalls = [];
+  w.fetch = async (url, opts = {}) => {
+    const body = opts.body ? JSON.parse(opts.body) : null;
+    mediaCalls.push({ url: String(url), body, method: opts.method || 'GET' });
+    if (String(url).includes('/tunnel/media')) {
+      const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0]);
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: h => (String(h).toLowerCase() === 'content-type' ? 'image/png' : null) },
+        blob: async () => new w.Blob([bytes], { type: 'image/png' }),
+        json: async () => ({}),
+      };
+    }
+    return {
+      ok: true, status: 200,
+      headers: { get: () => 'application/json' },
+      json: async () => ({}),
+      blob: async () => new w.Blob([]),
+    };
+  };
+  const baseCfg = w.getInfraConfig();
+  w.saveInfraConfig(Object.assign({}, baseCfg, {
+    enabled: true, proxyType: 'tor', torSocksHost: 'ssh-tunnel-api', torSocksPort: '9050',
+  }));
+  let rendered = true;
+  try {
+    w.renderCard({ identity: { id: 'p1', name: 'Ada Lovelace', gravatar_url: 'https://cdn.example/a.png' } });
+  } catch (e) {
+    rendered = false;
+    ok(false, 'renderCard accepts a photo identity', e && e.message);
+  }
+  if (rendered) {
+    const img = d.querySelector('#dres img.av-clear');
+    ok(!!img, 'a photo card has a clear image element');
+    ok(!img || !img.getAttribute('src'), 'that image has no src until the proxy returns',
+       img && img.outerHTML);
+    ok(d.getElementById('dres').innerHTML.includes('https://cdn.example/a.png'),
+       'the original URL stays on the false-positive control');
+    await sleep(30);
+    const media = mediaCalls.filter(c => c.url.includes('/tunnel/media'));
+    ok(media.length === 1, 'exactly one media fetch is made', media.length);
+    ok(media[0] && media[0].body && media[0].body.url === 'https://cdn.example/a.png',
+       'the fetch names the photo URL');
+    ok(media[0] && media[0].body && media[0].body.proxy
+         && String(media[0].body.proxy.socks_url || '').startsWith('socks5h://'),
+       'the fetch uses the campaign proxy', media[0] && media[0].body && media[0].body.proxy);
+    ok(!(media[0] && media[0].body && media[0].body.proxy && media[0].body.proxy.ssh_tunnel),
+       'the image fetch does not send SSH credentials');
+    ok(img && String(img.src || '').startsWith('blob:'),
+       'the clear image is a local blob', img && img.src);
+  }
+
+  mediaCalls.length = 0;
+  w.saveInfraConfig(Object.assign({}, w.getInfraConfig(), { enabled: false, proxyType: 'none' }));
+  w.renderCard({ identity: { id: 'p2', name: 'Grace Hopper', gravatar_url: 'https://cdn.example/b.png' } });
+  await sleep(20);
+  ok(!mediaCalls.some(c => c.url.includes('/tunnel/media')),
+     'without a proxy the browser does not fetch the photo');
+  ok(!!d.querySelector('#dres .av-img-failed'),
+     'and the card falls closed to initials');
+
+  mediaCalls.length = 0;
+  w.saveInfraConfig(Object.assign({}, w.getInfraConfig(), {
+    enabled: true, proxyType: 'tor', torSocksHost: 'ssh-tunnel-api', torSocksPort: '9050',
+  }));
+  w.renderCard({ identity: { id: 'p3', name: 'Alan Turing', photo_url: 'http://files.internal/a.jpg' } });
+  await sleep(20);
+  ok(!mediaCalls.some(c => c.url.includes('/tunnel/media')),
+     'an http photo is not fetched from the browser');
+  ok(!!d.querySelector('#dres .av-img-failed'),
+     'an http photo falls closed to initials');
 
   console.log(`\n${failures ? 'FAILED' : 'PASSED'} — ${checks - failures}/${checks} checks`);
   process.exit(failures ? 1 : 0);

@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import time
 import tempfile
@@ -78,20 +79,24 @@ argv = site_clone.build_httrack_argv(
 )
 joined = " ".join(str(x) for x in argv)
 ok(argv[0] == "httrack", "invokes httrack")
-ok("-r" in argv and "2" in argv, "passes max depth")
+ok("-r2" in argv, "depth is glued to -r", argv)
+ok(not any(a.isdigit() for a in argv),
+   "no bare numbers (HTTrack 3.49 treats them as extra URLs)", argv)
 ok("-s2" in argv, "follows robots.txt by default flag")
 ok("-F" in argv and "TestUA/1.0" in argv, "passes User-Agent")
 ok("-P" in argv and "127.0.0.1:8888" in joined, "passes HTTP proxy")
 ok("-*.jpg" in argv, "excludes images when toggled off")
-ok("--max-time" in argv, "passes overall timeout")
-ok("-%e" in argv, "external-depth flag is present")
+ok("--max-time=300" in argv, "overall timeout is a single token", argv)
+ok("-%e0" in argv, "external depth is glued", argv)
+ok("-#L2000" in argv, "link cap uses -#L, not --max-files", argv)
+ok("--max-files" not in joined, "--max-files is a byte cap in HTTrack 3.49, not a count")
 
 off = site_clone.build_httrack_argv(
     "https://example.com/", Path("/tmp/clone-test"),
     site_clone.normalize_options({"robots": False, "sameHost": True, "external": "none"}),
 )
 ok("-s0" in off, "robots override uses -s0")
-ok("--max-time" in argv, "passes overall timeout")
+ok("-%e0" in off, "same-host external depth stays glued")
 
 section("HTTrack User-Agent cap")
 short = "Mozilla/5.0 (compatible; short)"
@@ -116,6 +121,119 @@ argv_long = site_clone.build_httrack_argv(
 ok("-F" in argv_long and site_clone.HTTRACK_SHORT_UA in argv_long
    and long_ua not in argv_long,
    "HTTrack argv uses the short UA, not the over-long OPSEC UA")
+
+section("silent clone process is killed at the cap")
+silent = subprocess.Popen(
+    [sys.executable, "-c", "import time; time.sleep(60)"],
+    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    start_new_session=True, bufsize=0,
+)
+silent_chunks: list[bytes] = []
+silent_started = time.time()
+silent_timed = site_clone._wait_clone_process(
+    silent, Path("/tmp/spotter-clone-missing"),
+    {"max_time": 1, "max_files": 10, "max_bytes": 1000},
+    silent_started, None, silent_chunks, grace=0.4, poll_seconds=0.2,
+)
+silent_elapsed = time.time() - silent_started
+ok(silent_timed and silent.poll() is not None and silent_elapsed < 6,
+   "a child that writes nothing is killed at max_time+grace",
+   (silent_timed, silent.poll(), round(silent_elapsed, 2)))
+
+noisy = subprocess.Popen(
+    [sys.executable, "-c", "print('mirror-ok', flush=True)"],
+    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    start_new_session=True, bufsize=0,
+)
+noisy_chunks: list[bytes] = []
+noisy_timed = site_clone._wait_clone_process(
+    noisy, Path("/tmp/spotter-clone-missing"),
+    {"max_time": 30, "max_files": 10, "max_bytes": 1000},
+    time.time(), None, noisy_chunks, grace=1, poll_seconds=0.2,
+)
+noisy_out = b"".join(noisy_chunks)
+ok((not noisy_timed) and noisy.poll() == 0 and b"mirror-ok" in noisy_out,
+   "a child that exits is collected without a timeout",
+   (noisy_timed, noisy.poll(), noisy_out))
+
+tmp_tree = Path(tempfile.mkdtemp(prefix="spotter-clone-count-"))
+try:
+    (tmp_tree / "index.html").write_text("<html></html>", encoding="utf-8")
+    (tmp_tree / "page.html.tmp").write_bytes(b"x" * 100)
+    (tmp_tree / "hts-log.txt").write_text("log", encoding="utf-8")
+    n, nbytes = site_clone.count_tree_files(tmp_tree)
+    ok(n == 1 and nbytes == len("<html></html>"),
+       "unfinished .tmp downloads are not counted as cloned files", (n, nbytes))
+finally:
+    shutil.rmtree(tmp_tree, ignore_errors=True)
+
+banner = """\
+HTTrack3.49-4 launched on Sun, 15 Nov 2026 15:17:38 at https://supercam.aero
+(httrack https://supercam.aero -O /data/clones/job/mirror -r2 -T20 -E300 -M104857600 -s2 -c8 -q -%f -%! -#L2000 -%e0 -F "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0" )
+Information, Warnings and Errors reported for this mirror:
+note:	the hts-log.txt file, and hts-cache folder, may contain sensitive information,
+	such as username/password authentication for websites mirrored in this project
+	do not share these files/folders if you want these information to remain private
+15:17:38	Warning: 	* security warning: !!! BYPASSING SECURITY LIMITS - MONITOR THIS SESSION WITH EXTREME CARE !!!
+15:22:38	Error: 	More than 300 seconds passed.. giving up
+15:22:38	Error: 	Exit requested by shell or user
+"""
+tail = site_clone.httrack_log_tail(banner)
+ok("sensitive information" not in tail and "Firefox/" not in tail,
+   "log tail drops the command echo and the privacy banner", tail)
+ok("More than 300 seconds passed" in tail and "giving up" in tail,
+   "log tail keeps the give-up line", tail)
+err_stall = site_clone.classify_httrack_failure(-9, True, banner, used_proxy=True)
+ok("no data from the site" in err_stall and "Tor exit" in err_stall,
+   "a proxy max-time with no HTTP error is a stall, not a raw cap", err_stall)
+ok("sensitive information" not in err_stall and "exit -9" not in err_stall,
+   "stall error hides the banner and the SIGKILL", err_stall)
+err_cap = site_clone.classify_httrack_failure(-9, True, banner, used_proxy=False)
+ok(err_cap.startswith("clone timed out or hit a cap") and "exit -9" not in err_cap,
+   "a direct timeout still says the cap was hit", err_cap)
+
+section("origin probe")
+import socket as _probe_socket
+import threading as _probe_threading
+
+def _probe_server(reply: bytes | None, hold: float = 0) -> int:
+    sock = _probe_socket.socket()
+    sock.setsockopt(_probe_socket.SOL_SOCKET, _probe_socket.SO_REUSEADDR, 1)
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(1)
+    port = sock.getsockname()[1]
+
+    def _run() -> None:
+        conn, _addr = sock.accept()
+        try:
+            if reply is None:
+                time.sleep(hold)
+            else:
+                conn.recv(200)
+                conn.sendall(reply)
+        finally:
+            conn.close()
+            sock.close()
+
+    _probe_threading.Thread(target=_run, daemon=True).start()
+    return port
+
+live_port = _probe_server(b"HTTP/1.0 200 OK\r\n\r\n")
+live_ok, live_err = site_clone.probe_origin(
+    "http://127.0.0.1:%d/" % live_port, [], timeout=3, via="tor",
+)
+ok(live_ok and live_err == "", "a host that answers passes the origin probe", live_err)
+quiet_port = _probe_server(None, hold=8)
+quiet_ok, quiet_err = site_clone.probe_origin(
+    "http://127.0.0.1:%d/" % quiet_port, [], timeout=3, via="tor",
+)
+ok((not quiet_ok) and "sent no data" in quiet_err and "Tor exit" in quiet_err,
+   "a host that accepts and stays silent fails the probe", quiet_err)
+closed_ok, closed_err = site_clone.probe_origin(
+    "http://127.0.0.1:1/", [], timeout=3, via="tor",
+)
+ok((not closed_ok) and "could not connect" in closed_err,
+   "a refused port fails the probe as a connect error", closed_err)
 
 err_ua = site_clone.classify_httrack_failure(1, False, "* User-agent length too long\n")
 ok("User-agent length too long" in err_ua and "Last log:" in err_ua

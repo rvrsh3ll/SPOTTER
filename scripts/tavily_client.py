@@ -297,10 +297,9 @@ class TavilyClient:
 
         self.depth = self._resolve_depth(search_depth)
 
-        self.proxy_url = (proxy_url or "").strip()
-        self.proxies = (
-            {"http": self.proxy_url, "https": self.proxy_url} if self.proxy_url else None
-        )
+        from spotter_proxy import coerce_remote_dns, proxies_dict
+        self.proxy_url = coerce_remote_dns((proxy_url or "").strip())
+        self.proxies = proxies_dict(self.proxy_url)
 
         # `or` chains would treat 0 as "unset". TAVILY_MAX_SEARCHES=0 is
         # documented as disabling the provider, and TAVILY_MAX_CREDITS=0 as
