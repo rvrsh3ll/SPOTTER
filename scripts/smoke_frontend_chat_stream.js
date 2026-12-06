@@ -118,23 +118,42 @@ const URL_ = 'http://x/api/chat/completions';
     ok(custom.style.display === 'none', 'the text field hides after commit', custom.style.display);
     ok(w.localStorage.getItem('s.llmModel') === 'org/other-model',
        'and it is what the next turn will send', w.localStorage.getItem('s.llmModel'));
-    // Put the default back so the streaming cases below keep addressing it.
-    sel.value = before;
-    w.saveLlmCfg();
 
-    // A catalogue that does not include the saved 27B default (local-small)
-    // must select the served id instead of keeping a pin that 400s as
-    // "Model not found".
-    w._llmModelIds = ['Qwen/Qwen2.5-7B-Instruct', 'spotter'];
-    w.localStorage.setItem('s.llmModel', 'Qwen/Qwen3.8-27B-FP8');
-    w.llmModelOptions('Qwen/Qwen3.8-27B-FP8');
+    // A <select> ignores a value that is not one of its options, and the
+    // custom commit above replaced those options. Put the retired default
+    // back the way boot does for a saved pin, then load a local-small
+    // catalogue. The id list is a script-level `let`, so this goes through
+    // fetchModels() — the same call the List models button makes — rather
+    // than assigning the list on window.
+    const retired = w.document.createElement('option');
+    retired.value = before;
+    sel.appendChild(retired);
+    sel.value = before;
+    w.localStorage.setItem('s.llmModel', before);
+    w.fetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ data: [
+        { id: 'Qwen/Qwen2.5-7B-Instruct', max_model_len: 8192 },
+        { id: 'spotter', max_model_len: 8192 },
+      ]}),
+    });
+    await w.fetchModels(true);
     ok(sel.value === 'Qwen/Qwen2.5-7B-Instruct',
        'an unsaved 27B pin yields the served 7B id after catalogue load', sel.value);
     ok(w.localStorage.getItem('s.llmModel') === 'Qwen/Qwen2.5-7B-Instruct',
        'and the dead pin is rewritten so the next sendChat uses the served id',
        w.localStorage.getItem('s.llmModel'));
+
+    // Later turns address the compiled-in default. Load a catalogue that
+    // serves it so the select can hold that id again.
+    w.fetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ data: [{ id: before, max_model_len: 49152 }] }),
+    });
+    await w.fetchModels(true);
     sel.value = before;
-    w._llmModelIds = [];
     w.saveLlmCfg();
   }
 
