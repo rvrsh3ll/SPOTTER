@@ -34,6 +34,20 @@ from flask import Flask, jsonify, request
 
 app = Flask(__name__)
 
+
+def _coerce_remote_dns(url: str) -> str:
+    """socks5:// resolves DNS on this host. socks5h:// resolves it at the proxy.
+
+    Kept in step with scripts/spotter_proxy.coerce_remote_dns. This image does
+    not mount that module.
+    """
+    raw = (url or "").strip()
+    if raw.lower().startswith("socks5://"):
+        return "socks5h://" + raw[len("socks5://"):]
+    if raw.lower().startswith("socks4://"):
+        return "socks4a://" + raw[len("socks4://"):]
+    return raw
+
 # Upper bound on the URLs one /extract call will fetch: the raw profile URL plus
 # whatever API-endpoint variants socid-extractor's url_mutations produce for it.
 # GitHub yields 2 (api.github.com/users/X and .../social_accounts); most sites
@@ -203,7 +217,7 @@ def search():
     # the global top-sites sweep never reaches. Callers pass ONE region per call
     # and merge the results themselves, which keeps this endpoint stateless.
     tags      = (body.get("tags") or "").strip()
-    proxy_url = (body.get("proxy_url") or "").strip()
+    proxy_url = _coerce_remote_dns(body.get("proxy_url") or "")
     # No Maigret CLI flag sets the User-Agent, so a user_agent in the body is
     # accepted and ignored here. /extract does honour it.
 
@@ -295,7 +309,7 @@ def extract():
         return jsonify({"error": "url required"}), 400
 
     timeout    = max(3, int(body.get("timeout", 15)))
-    proxy_url  = (body.get("proxy_url") or "").strip()
+    proxy_url  = _coerce_remote_dns(body.get("proxy_url") or "")
     user_agent = (body.get("user_agent") or "").strip()[:256]
     cookies    = (body.get("cookies") or "").strip()
 

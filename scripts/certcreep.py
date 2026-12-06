@@ -213,6 +213,71 @@ def merge_rows(rows: Iterable[dict[str, Any]], apex: str, source: str) -> list[C
     return sorted(names.values(), key=lambda record: (parse_timestamp(record.last_seen) or datetime.min.replace(tzinfo=timezone.utc), record.name), reverse=True)
 
 
+def _socks_proxies(proxies: dict[str, str] | None) -> dict[str, str] | None:
+    """SOCKS proxies coerced to remote DNS. None when the caller is not on SOCKS.
+
+    urllib's ProxyHandler does not speak SOCKS. For an https URL it sets the
+    proxy host and then returns control to the HTTPS handler, which opens a
+    plain TLS connection. A socks5h URL must go through requests instead, and
+    a failure there must not fall through to a direct urllib fetch.
+    """
+    if not proxies:
+        return None
+    from spotter_proxy import coerce_remote_dns
+    forced: dict[str, str] = {}
+    socks = False
+    for key, value in proxies.items():
+        if not value:
+            continue
+        coerced = coerce_remote_dns(str(value))
+        forced[str(key)] = coerced
+        if coerced.lower().startswith("socks"):
+            socks = True
+    return forced if socks else None
+
+
+def _request_json_via_requests(
+    url: str,
+    timeout: int,
+    retries: int,
+    user_agent: str,
+    proxies: dict[str, str],
+    no_retry: tuple[int, ...],
+) -> Any:
+    import io
+    import requests
+
+    headers = {
+        "User-Agent": user_agent,
+        "Accept": "application/json,text/plain,*/*",
+        "Accept-Language": "en-US,en;q=0.8",
+    }
+    last_error: Exception | None = None
+    for attempt in range(retries):
+        try:
+            resp = requests.get(url, headers=headers, proxies=proxies, timeout=timeout)
+        except requests.RequestException as error:
+            last_error = error
+        else:
+            if resp.status_code >= 400:
+                err = urllib.error.HTTPError(
+                    url, resp.status_code, resp.reason or "error",
+                    resp.headers, io.BytesIO(resp.content),
+                )
+                if resp.status_code in no_retry:
+                    raise err
+                last_error = err
+            else:
+                payload = (resp.text or "").lstrip()
+                if not payload or payload[0] not in "[{":
+                    last_error = ValueError("response was not JSON")
+                else:
+                    return json.loads(payload)
+        if attempt + 1 < retries:
+            time.sleep(min(8.0, 1.5 * (attempt + 1)) + random.uniform(0.2, 1.0))
+    raise RuntimeError(str(last_error))
+
+
 def request_json(
     url: str,
     timeout: int,
@@ -221,6 +286,9 @@ def request_json(
     proxies: dict[str, str] | None = None,
     no_retry: tuple[int, ...] = (),
 ) -> Any:
+    forced = _socks_proxies(proxies)
+    if forced is not None:
+        return _request_json_via_requests(url, timeout, retries, user_agent, forced, no_retry)
     request = urllib.request.Request(
         url,
         headers={

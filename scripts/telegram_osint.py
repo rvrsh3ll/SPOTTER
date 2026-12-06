@@ -74,10 +74,9 @@ class TelegramOSINTClient:
         max_wait: int = _DEFAULT_MAX_WAIT,
     ):
         self.bot_token = (bot_token or os.environ.get("TELEGRAM_BOT_TOKEN", "")).strip()
-        self.proxy_url = (proxy_url or "").strip()
-        self.proxies = (
-            {"http": self.proxy_url, "https": self.proxy_url} if self.proxy_url else None
-        )
+        from spotter_proxy import coerce_remote_dns, proxies_dict
+        self.proxy_url = coerce_remote_dns((proxy_url or "").strip())
+        self.proxies = proxies_dict(self.proxy_url)
         self.timeout = timeout or _DEFAULT_TIMEOUT
         self.poll_timeout = poll_timeout
         self.max_wait = max_wait

@@ -190,6 +190,10 @@ proxies, via, err = app._proxy_from_spec(
 ok(proxies and proxies["https"].startswith("socks5h://"),
    "SOCKS resolves DNS remotely (socks5h)", proxies)
 ok(proxies and "p%40ss" in proxies["https"], "credentials are percent-encoded", proxies)
+proxies, via, err = app._proxy_from_spec(
+    {"type": "socks5", "socks_url": "socks5://10.0.0.5:1080"})
+ok(proxies and proxies["https"] == "socks5h://10.0.0.5:1080",
+   "an explicit socks5:// URL is rewritten to remote DNS", proxies)
 
 proxies, via, err = app._proxy_from_spec({"type": "tor"})
 ok(proxies and proxies["https"] == f"socks5h://{app._PROXY_HOST}:{app._TOR_SOCKS_PORT}",
@@ -200,6 +204,39 @@ _, _, err = app._proxy_from_spec({"type": "socks5", "socks": {"host": "h;rm -rf 
 ok(bool(err), "a hostile SOCKS host is rejected", err)
 _, _, err = app._proxy_from_spec({"type": "wireguard"})
 ok(bool(err), "an unknown proxy type is rejected", err)
+
+# ── Tor geoip beats a vendor that mis-places the exit ───────────────────────
+section("tor geoip")
+_sample = "93.184.216.34"
+_sample_n = int(__import__("ipaddress").ip_address(_sample))
+_geoip_path = os.path.join(_TMP, "geoip-lookup")
+with open(_geoip_path, "w", encoding="utf-8") as _fh:
+    _fh.write(f"{_sample_n},{_sample_n},ae\n")
+_saved_geoip = app._TOR_GEOIP
+app._TOR_GEOIP = _geoip_path
+app._geoip_rows_cache.clear()
+ok(app._tor_geoip_cc(_sample) == "ae", "the sample address is the country in the file")
+_geo, _extra = app._apply_tor_geo(
+    _sample,
+    {"country": "Iran", "country_code": "IR", "city": "Tehran", "region": "Tehran", "asn": "AS1"},
+    "Tor",
+    {"tor": {"exit_countries": ["sg", "ae"]}},
+)
+ok(_geo.get("country_code") == "AE" and _geo.get("country") == "United Arab Emirates",
+   "Tor geoip replaces a disagreeing vendor country", _geo.get("country"))
+ok("city" not in _geo and _geo.get("asn") == "AS1",
+   "a disagreed city is dropped and the ASN is kept", _geo)
+ok(_extra.get("geo_disagreement") is True and _extra.get("exit_outside_pin") is False,
+   "an exit inside the pin is not flagged", _extra)
+_geo, _extra = app._apply_tor_geo(
+    _sample, {"country_code": "IR"}, "Tor", {"tor": {"exit_countries": ["us"]}})
+ok(_extra.get("exit_outside_pin") is True and "outside the pinned" in (_extra.get("pin_error") or ""),
+   "an exit outside the pin is flagged from Tor geoip, not the vendor", _extra.get("pin_error"))
+_geo, _extra = app._apply_tor_geo(_sample, {"country_code": "US"}, "direct", {})
+ok(_extra.get("exit_outside_pin") is False and _geo.get("country_code") == "US",
+   "a direct check is not rewritten", _geo)
+app._TOR_GEOIP = _saved_geoip
+app._geoip_rows_cache.clear()
 
 # ── egress response parsing ─────────────────────────────────────────────────
 # Sample addresses are deliberately NOT the RFC 5737 documentation ranges
@@ -273,14 +310,30 @@ section("/tunnel/egress")
 
 
 class _FakeResp:
-    def __init__(self, text, ctype="text/plain", status=200):
-        self.text = text
+    def __init__(self, text, ctype="text/plain", status=200, body=None, extra_headers=None):
+        self.text = text if isinstance(text, str) else ""
         self.status_code = status
+        if body is None:
+            self._body = text.encode() if isinstance(text, str) else bytes(text)
+        else:
+            self._body = body
         self.headers = {"content-type": ctype}
+        if extra_headers:
+            self.headers.update(extra_headers)
+        self.closed = False
 
     def json(self):
         import json as _json
         return _json.loads(self.text)
+
+    def iter_content(self, chunk_size=65536):
+        data = self._body
+        step = chunk_size or 65536
+        for i in range(0, len(data), step):
+            yield data[i:i + step]
+
+    def close(self):
+        self.closed = True
 
 
 class _FakeSession:
@@ -288,8 +341,14 @@ class _FakeSession:
         self._owner = owner
         self.trust_env = True
 
-    def get(self, url, headers=None, proxies=None, timeout=None, allow_redirects=True):
-        self._owner.seen.append({"url": url, "headers": headers or {}, "proxies": proxies})
+    def get(self, url, headers=None, proxies=None, timeout=None, allow_redirects=True, stream=False):
+        self._owner.seen.append({
+            "url": url,
+            "headers": headers or {},
+            "proxies": proxies,
+            "allow_redirects": allow_redirects,
+            "stream": stream,
+        })
         return self._owner._handler(url, headers or {})
 
 
@@ -1186,6 +1245,131 @@ try:
 finally:
     app._API_TOKEN = _saved_token
 
+
+# ── dossier images through the campaign proxy ───────────────────────────────
+# Offline. The handler must not open a socket, and it must not become an open
+# proxy: a missing proxy, an http URL, or a private redirect never reaches a
+# second fetch. A non-admin operator can call this one POST. Egress stays admin.
+section("/tunnel/media")
+
+_PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+_TOR_PROXY = {"type": "socks5", "socks_url": "socks5://ssh-tunnel-api:9050"}
+
+
+def _media(handler, body, admin=False):
+    fake = _FakeRequests(handler)
+    sys.modules["requests"] = fake
+    try:
+        headers = {"X-Spotter-Admin": "1"} if admin else {}
+        with _client() as client:
+            resp = client.post("/tunnel/media", json=body, headers=headers)
+            return resp, fake
+    finally:
+        sys.modules.pop("requests", None)
+
+
+def _png(_url, _headers):
+    return _FakeResp("", "image/png", 200, body=_PNG)
+
+
+resp, fake = _media(_png, {"url": "https://cdn.example/a.png", "proxy": _TOR_PROXY})
+ok(resp.status_code == 200, "a non-admin operator can fetch a photo", resp.status_code)
+ok(resp.data == _PNG, "the image bytes are returned as-is")
+ok((resp.headers.get("Content-Type") or "").startswith("image/png"),
+   "the response content-type is the image type", resp.headers.get("Content-Type"))
+ok(resp.headers.get("X-Content-Type-Options") == "nosniff", "the response is nosniff")
+ok("no-store" in (resp.headers.get("Cache-Control") or ""), "the image is not cached")
+ok(fake.seen and fake.seen[0]["proxies"]["https"] == "socks5h://ssh-tunnel-api:9050",
+   "an explicit socks5:// URL is fetched as socks5h://",
+   fake.seen and fake.seen[0]["proxies"])
+ok(fake.seen and fake.seen[0]["allow_redirects"] is False and fake.seen[0]["stream"] is True,
+   "redirects are not followed by the HTTP library")
+ok(fake.sessions and fake.sessions[0].trust_env is False,
+   "env proxies are disabled on the image fetch")
+ok("cdn.example" not in (resp.headers.get("Location") or ""),
+   "the target host is not reflected in a response header")
+
+resp, fake = _media(
+    _png,
+    {"url": "https://cdn.example/a.png",
+     "proxy": {"type": "socks5", "socks_url": "SOCKS5://ssh-tunnel-api:9050"},
+     "user_agent": "TestUA/1.0"},
+)
+ok(fake.seen and fake.seen[0]["proxies"]["https"] == "socks5h://ssh-tunnel-api:9050",
+   "SOCKS5:// is rewritten the same way", fake.seen and fake.seen[0]["proxies"])
+ok(fake.seen and fake.seen[0]["headers"].get("User-Agent") == "TestUA/1.0",
+   "the campaign User-Agent is the one sent",
+   fake.seen and fake.seen[0]["headers"].get("User-Agent"))
+ok("curl" not in (fake.seen[0]["headers"].get("User-Agent") or ""),
+   "a supplied User-Agent is not replaced with curl")
+
+resp, fake = _media(_png, {"url": "https://cdn.example/a.png", "proxy": _TOR_PROXY})
+ok(fake.seen and "curl" not in (fake.seen[0]["headers"].get("User-Agent") or "").lower(),
+   "a missing User-Agent does not fall back to curl",
+   fake.seen and fake.seen[0]["headers"].get("User-Agent"))
+
+resp, fake = _media(_png, {"url": "https://cdn.example/a.png"})
+ok(resp.status_code == 400 and (resp.get_json() or {}).get("error") == "campaign proxy is required",
+   "a missing proxy is refused", resp.get_json())
+ok(fake.seen == [], "and nothing is fetched", fake.seen)
+
+resp, fake = _media(_png, {"url": "https://cdn.example/a.png", "proxy": {"type": "none"}})
+ok(resp.status_code == 400 and fake.seen == [],
+   "an explicit direct proxy is refused and not fetched", resp.status_code)
+
+for bad in (
+    "http://cdn.example/a.png",
+    "https://127.0.0.1/a.png",
+    "https://dc01/photo.jpg",
+    "https://files.corp.local/a.png",
+    "https://user:pw@cdn.example/a.png",
+):
+    resp, fake = _media(_png, {"url": bad, "proxy": _TOR_PROXY})
+    ok(resp.status_code == 400 and fake.seen == [],
+       "a non-public or non-https URL is not fetched", resp.status_code)
+
+
+def _to_loopback(url, _headers):
+    if "127.0.0.1" in url:
+        return _FakeResp("", "image/png", 200, body=_PNG)
+    return _FakeResp("", "text/plain", 302, extra_headers={"Location": "https://127.0.0.1/a.png"})
+
+
+resp, fake = _media(_to_loopback, {"url": "https://cdn.example/a.png", "proxy": _TOR_PROXY})
+ok(resp.status_code == 400, "a redirect onto a loopback address is refused", resp.status_code)
+ok(len(fake.seen) == 1 and "127.0.0.1" not in fake.seen[0]["url"],
+   "and the private hop is not fetched", [c["url"] for c in fake.seen])
+
+
+def _html(_url, _headers):
+    return _FakeResp("<html></html>", "text/html", 200)
+
+
+resp, fake = _media(_html, {"url": "https://cdn.example/a.png", "proxy": _TOR_PROXY})
+ok(resp.status_code == 415, "a non-image response is refused", resp.status_code)
+ok("cdn.example" not in (resp.get_json() or {}).get("error", ""),
+   "and the error does not echo the URL", resp.get_json())
+
+
+def _huge(_url, _headers):
+    return _FakeResp("", "image/png", 200, body=b"",
+                     extra_headers={"Content-Length": str(3 * 1024 * 1024)})
+
+
+resp, fake = _media(_huge, {"url": "https://cdn.example/a.png", "proxy": _TOR_PROXY})
+ok(resp.status_code == 413, "a Content-Length over 2 MiB is refused", resp.status_code)
+
+
+def _stream_huge(_url, _headers):
+    return _FakeResp("", "image/png", 200, body=b"\x89PNG" + b"x" * (2 * 1024 * 1024))
+
+
+resp, fake = _media(_stream_huge, {"url": "https://cdn.example/a.png", "proxy": _TOR_PROXY})
+ok(resp.status_code == 413, "a streamed body over 2 MiB is refused", resp.status_code)
+
+with _client() as client:
+    egress = client.post("/tunnel/egress", json={"proxy": {"type": "none"}})
+ok(egress.status_code == 403, "egress stays administrator-only", egress.status_code)
 
 print(f"\n{'FAILED' if FAILURES else 'PASSED'} — {CHECKS - FAILURES}/{CHECKS} checks")
 sys.exit(1 if FAILURES else 0)

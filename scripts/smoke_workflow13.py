@@ -1290,6 +1290,7 @@ def main() -> None:
     title_gets = [g for g in shodan_bypass_reqs["gets"]
                   if "example.com" in g["url"] and urlparse(g["url"]).scheme in {"http", "https"}
                   and urlparse(g["url"]).netloc.endswith("example.com")]
+    # Target probes keep the campaign proxy even when Shodan bypasses it.
     if title_gets:
         assert_true(all(g["kwargs"].get("proxies", {}).get("https") == "socks5h://proxy.local:1080"
                         for g in title_gets),

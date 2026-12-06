@@ -40,8 +40,9 @@ class CVEClient:
     ):
         self.api_key = api_key or os.environ.get("NVD_API_KEY")
         self.cache_dir = cache_dir or os.environ.get("SPOTTER_CACHE_DIR") or DEFAULT_CACHE_DIR
-        self.proxy_url = self._resolve_proxy(proxy_url)
-        self.proxies = {"http": self.proxy_url, "https": self.proxy_url} if self.proxy_url else None
+        from spotter_proxy import coerce_remote_dns, proxies_dict
+        self.proxy_url = coerce_remote_dns(self._resolve_proxy(proxy_url))
+        self.proxies = proxies_dict(self.proxy_url)
         os.makedirs(self.cache_dir, exist_ok=True)
         ensure_cache_path(self.cache_dir, is_dir=True)
         self.db_path = os.path.join(self.cache_dir, "cve_cache.db")

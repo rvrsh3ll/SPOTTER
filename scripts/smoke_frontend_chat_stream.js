@@ -86,6 +86,58 @@ const URL_ = 'http://x/api/chat/completions';
 
 (async () => {
 
+  /* ── 0. model picker ────────────────────────────────────────────────── */
+  section('the model control is a select, not a suggestion list');
+  {
+    // Boot fills the select from DOMContentLoaded, which jsdom dispatches
+    // after the constructor returns. Poll the endpoint field boot writes
+    // first; asserting before that sees an empty <select>.
+    const bootDeadline = Date.now() + 1000;
+    while (Date.now() < bootDeadline) {
+      const ep = w.document.getElementById('llmEndpoint');
+      if (ep && ep.value) break;
+      await new Promise(r => setTimeout(r, 10));
+    }
+    const sel = w.document.getElementById('llmModel');
+    ok(sel && sel.tagName === 'SELECT', 'MODEL is a <select>', sel && sel.tagName);
+    ok(!w.document.getElementById('model-list'),
+       'the datalist that flickered inside the scrolling prompt panel is gone');
+    ok(sel && sel.options.length >= 2, 'the saved model and a custom entry are both listed',
+       sel && sel.options.length);
+    ok(sel && sel.value === 'Qwen/Qwen3.8-27B-FP8',
+       'the default model is selected', sel && sel.value);
+    const before = sel.value;
+    sel.value = '__custom__';
+    w.llmModelPicked();
+    const custom = w.document.getElementById('llmModelCustom');
+    ok(custom && custom.style.display !== 'none', 'choosing custom reveals a text field',
+       custom && custom.style.display);
+    custom.value = 'org/other-model';
+    w.llmModelCustomCommit();
+    ok(sel.value === 'org/other-model', 'a typed id becomes the selected model', sel.value);
+    ok(custom.style.display === 'none', 'the text field hides after commit', custom.style.display);
+    ok(w.localStorage.getItem('s.llmModel') === 'org/other-model',
+       'and it is what the next turn will send', w.localStorage.getItem('s.llmModel'));
+    // Put the default back so the streaming cases below keep addressing it.
+    sel.value = before;
+    w.saveLlmCfg();
+
+    // A catalogue that does not include the saved 27B default (local-small)
+    // must select the served id instead of keeping a pin that 400s as
+    // "Model not found".
+    w._llmModelIds = ['Qwen/Qwen2.5-7B-Instruct', 'spotter'];
+    w.localStorage.setItem('s.llmModel', 'Qwen/Qwen3.8-27B-FP8');
+    w.llmModelOptions('Qwen/Qwen3.8-27B-FP8');
+    ok(sel.value === 'Qwen/Qwen2.5-7B-Instruct',
+       'an unsaved 27B pin yields the served 7B id after catalogue load', sel.value);
+    ok(w.localStorage.getItem('s.llmModel') === 'Qwen/Qwen2.5-7B-Instruct',
+       'and the dead pin is rewritten so the next sendChat uses the served id',
+       w.localStorage.getItem('s.llmModel'));
+    sel.value = before;
+    w._llmModelIds = [];
+    w.saveLlmCfg();
+  }
+
   /* ── 1. plain text stream ───────────────────────────────────────────── */
   section('a text answer is reassembled across chunk boundaries');
   {

@@ -235,9 +235,9 @@ class EdgarClient:
         self.user_agent = (user_agent
                            or os.environ.get("EDGAR_USER_AGENT", "").strip()
                            or _DEFAULT_UA)
-        self.proxy_url = (proxy_url or "").strip()
-        self.proxies = ({"http": self.proxy_url, "https": self.proxy_url}
-                        if self.proxy_url else None)
+        from spotter_proxy import coerce_remote_dns, proxies_dict
+        self.proxy_url = coerce_remote_dns((proxy_url or "").strip())
+        self.proxies = proxies_dict(self.proxy_url)
         self.timeout = timeout or _as_int(os.environ.get("EDGAR_TIMEOUT"), _DEFAULT_TIMEOUT)
         self.max_requests = (max_requests
                              or _as_int(os.environ.get("EDGAR_MAX_REQUESTS"), _DEFAULT_MAX_REQUESTS))

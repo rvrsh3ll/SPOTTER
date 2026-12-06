@@ -44,6 +44,9 @@ class Scenario:
     search_status: int = 200
     search_timeout: bool = False
     reader_failure: str = ""
+    # None means a body-less run: the old daily schedule. That must return
+    # before the token request instead of adopting a campaign.
+    sketch_id: str | None = "smoke-sketch"
 
 
 SCENARIOS: Dict[str, Scenario] = {
@@ -54,6 +57,7 @@ SCENARIOS: Dict[str, Scenario] = {
     "flowsint_timeout": Scenario(name="flowsint_timeout", reader_failure="timeout"),
     "flowsint_connection_error": Scenario(name="flowsint_connection_error", reader_failure="connection_error"),
     "flowsint_neo4j_error": Scenario(name="flowsint_neo4j_error", reader_failure="neo4j_error"),
+    "no_campaign": Scenario(name="no_campaign", sketch_id=None),
 }
 
 
@@ -319,7 +323,12 @@ def run_pipeline(scenario: Scenario, code_nodes: Dict[str, str]) -> Tuple[Dict[s
     with patched_modules({"requests": fake_requests, "flowsint_client": fake_fc}):
         with patched_env(env):
             try:
-                fetch_items = run_n8n_python_code(code_nodes["Fetch Individuals + Flare Auth"], [{"json": {}}])
+                body: Dict[str, Any] = {}
+                if scenario.sketch_id is not None:
+                    body["sketch_id"] = scenario.sketch_id
+                fetch_items = run_n8n_python_code(
+                    code_nodes["Fetch Individuals + Flare Auth"], [{"json": body}]
+                )
                 fetch_json = fetch_items[0]["json"]
                 search_items = run_n8n_python_code(code_nodes["Search Flare for Each Individual"], fetch_items)
                 search_json = search_items[0]["json"]
@@ -343,6 +352,7 @@ def validate_scenario(
     search_json: Dict[str, Any] | None,
     import_json: Dict[str, Any] | None,
     pipeline_error: Exception | None,
+    state: Dict[str, Any] | None = None,
 ):
     if name == "auth_ok":
         assert_true(fetch_json.get("auth_status") == "ok", "auth_ok: fetch auth_status should be ok")
@@ -367,6 +377,20 @@ def validate_scenario(
         assert_true((et.get("forbidden") or 0) > 0, "search_403: forbidden should be counted in search_error_types")
         assert_true(search_json.get("search_status") in {"error", "partial_with_errors"}, "search_403: unexpected search_status")
         assert_true(import_json.get("search_status") in {"error", "partial_with_errors"}, "search_403: import should carry degraded search_status")
+        return
+
+    if name == "no_campaign":
+        assert_true(pipeline_error is None, f"no_campaign: pipeline raised {pipeline_error!r}")
+        assert_true(fetch_json.get("status") == "skipped", "no_campaign: fetch should skip")
+        assert_true(fetch_json.get("reason") == "no campaign sketch", "no_campaign: fetch reason")
+        assert_true(fetch_json.get("auth_status") == "skipped", "no_campaign: auth should be skipped")
+        assert_true(fetch_json.get("individuals") == [], "no_campaign: fetch must not list people")
+        assert_true(search_json.get("search_status") == "skipped_auth_error", "no_campaign: search should not run")
+        assert_true(import_json.get("status") == "skipped", "no_campaign: import should skip")
+        assert_true(import_json.get("reason") == "no campaign sketch", "no_campaign: import reason")
+        req = (state or {}).get("requests") or {}
+        assert_true(req.get("token_calls") == 0, "no_campaign: token request must not be sent")
+        assert_true(req.get("search_calls") == 0, "no_campaign: credential search must not be sent")
         return
 
     if name in {"flowsint_timeout", "flowsint_connection_error", "flowsint_neo4j_error"}:
@@ -414,7 +438,7 @@ def main() -> int:
         scenario = SCENARIOS[name]
         try:
             fetch_json, search_json, import_json, state, pipeline_error = run_pipeline(scenario, code_nodes)
-            validate_scenario(name, fetch_json, search_json, import_json, pipeline_error)
+            validate_scenario(name, fetch_json, search_json, import_json, pipeline_error, state)
             if pipeline_error is not None:
                 print(
                     f"PASS {name}: "

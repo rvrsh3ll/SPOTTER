@@ -35,10 +35,9 @@ class FlareClient:
                  proxy_url: str = ""):
         self.api_key = api_key or os.environ.get("FLARE_API_KEY", "")
         self.tenant_id = tenant_id or os.environ.get("FLARE_TENANT_ID", "")
-        self.proxy_url = (proxy_url or "").strip()
-        self.proxies: Optional[dict] = (
-            {"http": self.proxy_url, "https": self.proxy_url} if self.proxy_url else None
-        )
+        from spotter_proxy import coerce_remote_dns, proxies_dict
+        self.proxy_url = coerce_remote_dns((proxy_url or "").strip())
+        self.proxies: Optional[dict] = proxies_dict(self.proxy_url)
         self._token: Optional[str] = None
         self._token_expires: float = 0.0
 
