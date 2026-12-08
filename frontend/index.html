@@ -14757,6 +14757,49 @@ function _appendCtxNote(text, beforeEl) {
   _logChat({ role: 'context', content: text });
 }
 
+/* Same name and same arguments are the same call. Key order must not matter:
+   the model rewrites {"b":1,"a":2} as {"a":2,"b":1} between rounds. */
+function _stableJson(v) {
+  if (Array.isArray(v)) return v.map(_stableJson);
+  if (v && typeof v === 'object') {
+    const out = {};
+    for (const k of Object.keys(v).sort()) out[k] = _stableJson(v[k]);
+    return out;
+  }
+  return v;
+}
+function _toolSig(name, args) {
+  try { return String(name || '') + '\0' + JSON.stringify(_stableJson(args || {})); }
+  catch { return String(name || ''); }
+}
+/* A tool-call argument string is complete only when it parses. A round cut off
+   by max_tokens otherwise becomes `{}` and the tool runs with no arguments. */
+function _toolArgs(raw) {
+  if (raw && typeof raw === 'object') return { ok: true, args: raw };
+  if (raw == null || raw === '') return { ok: true, args: {} };
+  try { return { ok: true, args: JSON.parse(raw) }; }
+  catch { return { ok: false, args: {} }; }
+}
+
+/* A draft that emits the same span three times back to back is stuck, not
+   writing. Measured 2026-12-08: after the tool calls were done, one answer
+   kept generating at ~60 tok/s for four minutes and filled the window
+   (KV cache 44% → 81%) without ever finishing a sentence. Keep one copy of
+   the repeated span and stop. Two copies are left alone — a table header
+   and its separator are not a loop. */
+function _repetitionCut(text) {
+  const s = String(text || '');
+  if (s.length < 144) return -1;
+  const maxN = Math.min(160, Math.floor(s.length / 3));
+  for (let n = 48; n <= maxN; n++) {
+    const unit = s.slice(-n);
+    if (unit === s.slice(-2 * n, -n) && unit === s.slice(-3 * n, -2 * n)) {
+      return s.length - 2 * n;
+    }
+  }
+  return -1;
+}
+
 /* ── chat transport: streaming ────────────────────────────────────────────
    Every turn used to be sent with `stream: false`, so the operator watched
    "Thinking…" for the whole turn and the answer appeared all at once. Decode is
@@ -14779,10 +14822,16 @@ async function _chatCompletion(url, headers, body, hooks = {}) {
   const t0 = (typeof performance !== 'undefined' ? performance.now() : Date.now());
   const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
   const stats = { ttft: null, ms: 0, streamed: false };
+  /* Aborted only when the draft starts repeating, so the engine stops
+     generating instead of filling the rest of the window after we have
+     already decided to keep the first copy. */
+  const ac = new AbortController();
+  let repeated = false;
 
   const r = await fetch(url, {
     method: 'POST',
     headers,
+    signal: ac.signal,
     body: JSON.stringify({ ...body, stream: true, stream_options: { include_usage: true } }),
   });
 
@@ -14799,8 +14848,16 @@ async function _chatCompletion(url, headers, body, hooks = {}) {
     /* Backend declined to stream, or the response object has no readable body at
        all. Nothing is wrong — take the whole body as a normal completion. */
     const data = await r.json();
+    const msg = data?.choices?.[0]?.message;
+    if (msg && typeof msg.content === 'string') {
+      const cut = _repetitionCut(msg.content);
+      if (cut >= 0) {
+        msg.content = msg.content.slice(0, cut).replace(/\s+$/, '');
+        repeated = true;
+      }
+    }
     stats.ms = now() - t0;
-    return { ok: true, status: r.status, errMsg: '', data, stats };
+    return { ok: true, status: r.status, errMsg: '', data, stats, repeated };
   }
 
   /* ---- SSE accumulation ---- */
@@ -14825,6 +14882,14 @@ async function _chatCompletion(url, headers, body, hooks = {}) {
       if (dl.content) {
         if (stats.ttft === null) stats.ttft = now() - t0;
         content += dl.content;
+        const cut = _repetitionCut(content);
+        if (cut >= 0) {
+          content = content.slice(0, cut).replace(/\s+$/, '');
+          repeated = true;
+          try { ac.abort(); } catch {}
+          hooks.onText?.(content);
+          return true;
+        }
         hooks.onText?.(content);
       }
       /* Tool calls stream as indexed fragments: the first frame carries id and
@@ -14865,7 +14930,15 @@ async function _chatCompletion(url, headers, body, hooks = {}) {
        rather than bytes — decode only when there is something to decode. */
     const dec = (typeof TextDecoder !== 'undefined') ? new TextDecoder() : null;
     for (;;) {
-      const { done, value } = await reader.read();
+      let done, value;
+      try {
+        ({ done, value } = await reader.read());
+      } catch (e) {
+        /* abort() rejects the read that is in flight. The text we already
+           kept is the answer; the rejection is the stop, not a failure. */
+        if (repeated || ac.signal.aborted) break;
+        throw e;
+      }
       if (done) break;
       const chunk = typeof value === 'string' ? value
                   : dec ? dec.decode(value, { stream: true })
@@ -14882,7 +14955,7 @@ async function _chatCompletion(url, headers, body, hooks = {}) {
 
   const tool_calls = [...calls.entries()].sort((a, b) => a[0] - b[0]).map(e => e[1]);
   return {
-    ok: true, status: r.status, errMsg: '', stats,
+    ok: true, status: r.status, errMsg: '', stats, repeated,
     data: {
       choices: [{
         message: {
@@ -15146,18 +15219,27 @@ If a tool returns an empty store, report exactly which data set is missing and w
        estimate and the first correction may not have been enough. */
     let ctxRetries = 0;
     let ctxSqueeze = 1;
-    const _forceFinalAnswer = () => {
+    const _forceFinalAnswer = (why) => {
+      if (toolsWithheld) return;
       toolsWithheld = true;
       /* Tell the model why its tools vanished, so it writes a conclusion instead of
          re-requesting them or apologising. Sent as `user` because a mid-conversation
          system turn is inconsistently honoured across servers. */
-      messages.push({ role: 'user', content:
+      messages.push({ role: 'user', content: why || (
         `[SPOTTER] Tool budget for this turn is spent (${MAX_TOOL_ROUNDS} rounds). No further ` +
         `tool calls are available. Answer now using only the tool results already gathered ` +
         `above. State explicitly which parts of the question you could not resolve, and name ` +
-        `the tool the operator should run next to close each gap.` });
-      thinkEl.textContent = 'Tool budget spent — summarizing findings…';
+        `the tool the operator should run next to close each gap.`) });
+      thinkEl.textContent = why
+        ? 'Repeated tool calls — summarizing findings…'
+        : 'Tool budget spent — summarizing findings…';
     };
+    /* Calls already executed this turn, keyed by name + arguments. A second
+       identical call is not another graph query. */
+    const ranTools = new Map();
+    const _repeatNote = '[SPOTTER] Those tool calls were already run this turn and their results are unchanged. '
+      + 'No further tool calls are available. Answer now from the results above, in one pass. '
+      + 'State what is missing instead of calling a tool again.';
     while (true) {
       if (abortIfScopeChanged()) return;
       /* Send SPOTTER_TOOLS so the server drives tool calling natively. The prompt-based
@@ -15216,6 +15298,13 @@ If a tool returns an empty store, report exactly which data set is missing and w
 
       const body = { model: llmModel, messages };
       if (!toolsWithheld) body.tools = SPOTTER_TOOLS;
+      /* vLLM otherwise generates until the window is full. A stuck answer did
+         that on 2026-12-08: ~60 tok/s for four minutes, KV cache 44% → 81%,
+         and the operator never got a finished paragraph. 2048 covers a
+         fan-out of tool calls; the closing answer is tighter. */
+      const spent = _tokensOf(messages) + (toolsWithheld ? 0 : _toolsTokens());
+      const room = Math.max(256, ctxLimit - spent - 64);
+      body.max_tokens = Math.min(toolsWithheld ? 1536 : 2048, room);
       /* Qwen3.5 is a hybrid thinking model and reasoning tokens are decoded one at
          a time like any other, so they are the largest controllable cost in a turn.
          Only sent when the operator has actually turned reasoning off: a backend
@@ -15344,7 +15433,9 @@ If a tool returns an empty store, report exactly which data set is missing and w
       /* Native tool_calls — the preferred path now that `tools` is sent. Do NOT also
          require finish_reason === 'tool_calls': servers vary on what they report, and
          treating a populated tool_calls array as a final answer silently drops the call. */
-      const nativeCalls = toolsWithheld ? null : data.choices?.[0]?.message?.tool_calls;
+      /* A draft we already cut for repetition is an answer, even if a tool-call
+         fragment survived in the tail. Executing that fragment starts the loop again. */
+      const nativeCalls = (toolsWithheld || res.repeated) ? null : data.choices?.[0]?.message?.tool_calls;
       if (nativeCalls?.length) {
         /* Whatever streamed this round was a preamble to a tool call, not an answer.
            The formatted assistant turn is written after the results come back. */
@@ -15356,48 +15447,102 @@ If a tool returns an empty store, report exactly which data set is missing and w
            calls in the round, since they all land before the next request. */
         const perCall = Math.floor(
           Math.max(0, budget - _tokensOf(messages)) * 3 / Math.max(1, nativeCalls.length)) - 400;
+        let fresh = 0, repeats = 0;
         for (const tc of nativeCalls) {
           const name = tc.function?.name;
           /* Open WebUI relays arguments as a JSON *string*; Ollama hands back an object
              when called directly. JSON.parse on the object throws, and the old catch
              swallowed it into {} — running the tool with no arguments at all. */
-          const rawArgs = tc.function?.arguments;
-          let args = {};
-          if (rawArgs && typeof rawArgs === 'object') args = rawArgs;
-          else { try { args = JSON.parse(rawArgs || '{}'); } catch {} }
+          const parsed = _toolArgs(tc.function?.arguments);
+          if (!parsed.ok) {
+            const result = { error: 'Tool call was cut off before its arguments finished. It was not run.' };
+            appendToolTrace(name, {}, result, thinkEl);
+            messages.push({ role: 'tool', tool_call_id: tc.id, name, content: JSON.stringify(result) });
+            continue;
+          }
+          const args = parsed.args;
+          const sig = _toolSig(name, args);
+          const prior = ranTools.get(sig);
+          if (prior) {
+            repeats++;
+            const result = {
+              repeated: true,
+              note: 'This exact call already ran this turn. The result is unchanged. Do not call it again. Answer from the results above.',
+              result: prior,
+            };
+            appendToolTrace(name, args, { error: 'already ran this turn — not run again' }, thinkEl);
+            messages.push({ role: 'tool', tool_call_id: tc.id, name, content: JSON.stringify(result) });
+            continue;
+          }
           // Never let a queued call read the campaign the operator just switched to.
           if (abortIfScopeChanged()) return;
           thinkEl.textContent = _toolBusyLabel(name);
           if (name) turnUsage.tools.push(name);
           const result = await executeSpotterTool(name, args, perCall);
+          ranTools.set(sig, result);
+          fresh++;
           appendToolTrace(name, args, result, thinkEl);
           messages.push({ role: 'tool', tool_call_id: tc.id, name, content: JSON.stringify(result) });
         }
+        /* A round that only re-issued calls already answered is the loop. Stop
+           querying and make the model write the answer from what it has. */
+        if (fresh === 0 && repeats > 0) _forceFinalAnswer(_repeatNote);
         continue;
       }
 
       /* Prompt-based tool calls: detect <tool_call> blocks in text */
-      const textCalls = toolsWithheld ? [] : parseToolCalls(content);
+      const textCalls = (toolsWithheld || res.repeated) ? [] : parseToolCalls(content);
       if (textCalls.length) {
         live.remove();
         if (++toolRound > MAX_TOOL_ROUNDS) { _forceFinalAnswer(); continue; }
         messages.push({ role: 'assistant', content });
         const perCall = Math.floor(
           Math.max(0, budget - _tokensOf(messages)) * 3 / Math.max(1, textCalls.length)) - 400;
+        let fresh = 0, repeats = 0;
         for (const tc of textCalls) {
+          const args = tc.args || {};
+          const sig = _toolSig(tc.name, args);
+          const prior = ranTools.get(sig);
+          if (prior) {
+            repeats++;
+            const result = {
+              repeated: true,
+              note: 'This exact call already ran this turn. The result is unchanged. Do not call it again.',
+              result: prior,
+            };
+            appendToolTrace(tc.name, args, { error: 'already ran this turn — not run again' }, thinkEl);
+            messages.push({ role: 'user', content: `[Tool result for ${tc.name}]\n${JSON.stringify(result, null, 2)}` });
+            continue;
+          }
           if (abortIfScopeChanged()) return;
           thinkEl.textContent = _toolBusyLabel(tc.name);
           if (tc.name) turnUsage.tools.push(tc.name);
-          const result = await executeSpotterTool(tc.name, tc.args || {}, perCall);
-          appendToolTrace(tc.name, tc.args || {}, result, thinkEl);
+          const result = await executeSpotterTool(tc.name, args, perCall);
+          ranTools.set(sig, result);
+          fresh++;
+          appendToolTrace(tc.name, args, result, thinkEl);
           messages.push({ role: 'user', content: `[Tool result for ${tc.name}]\n${JSON.stringify(result, null, 2)}` });
         }
+        if (fresh === 0 && repeats > 0) _forceFinalAnswer(_repeatNote);
+        continue;
+      }
+
+      /* The whole draft was the same span, three times, and nothing was worth
+         keeping. One more pass, with tools withheld, has to actually answer. */
+      if (res.repeated && !String(content || '').trim() && !toolsWithheld) {
+        live.remove();
+        _forceFinalAnswer(
+          '[SPOTTER] The draft repeated the same text and was discarded. '
+          + 'No further tool calls are available. Answer once, from the results above.');
         continue;
       }
 
       /* Final text response */
       if (abortIfScopeChanged()) return;
-      const reply = stripToolCalls(content) || '(empty response)';
+      let reply = stripToolCalls(content) || '(empty response)';
+      if (res.repeated && String(content || '').trim()) {
+        reply += '\n\nGeneration started repeating the same text and was stopped here.';
+      }
       live.remove();
       thinkEl.remove();
       const replyEl = appendMsg('assistant', reply);

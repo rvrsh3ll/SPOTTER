@@ -364,9 +364,12 @@ section('sendChat() survives the refusal and still answers');
       const body = JSON.parse(opt.body);
       n++;
       rounds.push({ n, tokens: w._tokensOf(body.messages) + (body.tools ? w._estTokens(JSON.stringify(body.tools)) : 0) });
+      /* `q` changes every round. An identical call is no longer re-run, so a
+         mock that repeats {"limit":50} would collapse this overflow test into
+         one query and a forced answer. */
       if (n <= 4) return { ok: true, status: 200, json: async () => ({ choices: [ { message: {
         content: null, tool_calls: [ { id: 'c' + n, type: 'function',
-          function: { name: 'get_attack_paths', arguments: '{"limit":50}' } } ] } } ] }) };
+          function: { name: 'get_attack_paths', arguments: JSON.stringify({ limit: 50, q: 'round-' + n }) } } ] } } ] }) };
       if (n === 5) return { ok: false, status: 400, json: async () => ({ detail:
         'You passed 32769 input tokens and requested 0 output tokens. However, the model\'s context '
         + 'length is only 32768 tokens, resulting in a maximum input length of 32768 tokens. Please '

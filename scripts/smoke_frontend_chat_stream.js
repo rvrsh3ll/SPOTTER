@@ -408,6 +408,112 @@ const URL_ = 'http://x/api/chat/completions';
     w.saveLlmCfg();
   }
 
+  /* ── 9. a repeating draft is cut after one copy ─────────────────────── */
+  section('a repeating draft is cut after one copy');
+  {
+    const unit = 'No outbound path exists for this account within four hops. ';
+    ok(w._repetitionCut('hello') < 0, 'short text is not a loop');
+    ok(w._repetitionCut(unit + unit) < 0, 'two copies are not yet a loop');
+    const cut = w._repetitionCut(unit + unit + unit);
+    ok(cut === unit.length, 'three copies keep the first', `${cut} vs ${unit.length}`);
+    const prose = 'The roster has fifteen people and two of them have no outbound path. '
+      + 'Ask for one of them if you want the dossier.';
+    ok(w._repetitionCut(prose) < 0, 'a normal sentence is not a loop', prose.length);
+
+    w.clearChat();
+    let reads = 0;
+    w.fetch = async (url, opt) => {
+      const u = String(url);
+      if (/\/api\/models/.test(u))
+        return { ok: true, status: 200, headers: { get: () => 'application/json' },
+                 json: async () => ({ data: [{ id: 'Qwen/Qwen3.8-27B-FP8', max_model_len: 32768 }] }) };
+      if (/chat\/completions/.test(u)) {
+        const body = JSON.parse(opt.body);
+        ok(body.max_tokens > 0 && body.max_tokens <= 2048,
+           'the round carries a token cap so a stuck draft cannot fill the window',
+           body.max_tokens);
+        return {
+          ok: true, status: 200,
+          headers: { get: (k) => (/^content-type$/i.test(k) ? 'text/event-stream' : null) },
+          body: {
+            getReader: () => ({
+              read: async () => {
+                if (opt.signal?.aborted) return { done: true, value: undefined };
+                reads++;
+                if (reads > 40) return { done: true, value: undefined };
+                const frame = `data: ${JSON.stringify(textFrame(unit))}\n\n`;
+                return { done: false, value: Buffer.from(frame) };
+              },
+            }),
+          },
+        };
+      }
+      return { ok: false, status: 404, headers: { get: () => 'application/json' },
+               json: async () => ({ detail: 'not mocked' }) };
+    };
+    w.document.getElementById('llmModel').value = 'Qwen/Qwen3.8-27B-FP8';
+    w.document.getElementById('chatInput').value = 'What paths does that account have?';
+    await w.sendChat();
+    const answer = [...w.document.querySelectorAll('#chat-msgs .cmsg-asst')].pop();
+    const text = answer ? answer.textContent : '';
+    const copies = text.split('No outbound path exists').length - 1;
+    ok(copies === 1, 'the streamed answer keeps one copy of the repeated sentence', copies);
+    ok(/stopped here/.test(text), 'and says the generation was stopped', text.slice(0, 180));
+    ok(reads < 10, 'the stream is aborted instead of reading the loop to the end', reads);
+  }
+
+  /* ── 10. identical tool calls are not run again ─────────────────────── */
+  section('identical tool calls are not run again');
+  {
+    w.clearChat();
+    let queries = 0, n = 0;
+    const bodies = [];
+    const call = (id) => ({ index: 0, id, type: 'function',
+      function: { name: 'get_attack_paths', arguments: '{"identifier":"acct-a"}' } });
+    w.fetch = async (url, opt) => {
+      const u = String(url);
+      if (/\/api\/models/.test(u))
+        return { ok: true, status: 200, headers: { get: () => 'application/json' },
+                 json: async () => ({ data: [{ id: 'Qwen/Qwen3.8-27B-FP8', max_model_len: 32768 }] }) };
+      if (/llm-query/.test(u)) {
+        queries++;
+        return { ok: true, status: 200, headers: { get: () => 'application/json' },
+                 json: async () => ({ type: 'get_attack_paths', paths: [], note: 'no path' }) };
+      }
+      if (/chat\/completions/.test(u)) {
+        n++;
+        bodies.push(JSON.parse(opt.body));
+        if (n === 1) return sse([
+          { choices: [{ delta: { tool_calls: [ { ...call('a'), index: 0 }, { ...call('b'), index: 1 } ] } }] },
+          { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+        ]);
+        if (n === 2) return sse([
+          { choices: [{ delta: { tool_calls: [ call('c') ] } }] },
+          { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+        ]);
+        return sse([
+          textFrame('acct-a has no outbound path.'),
+          { choices: [{ delta: {}, finish_reason: 'stop' }] },
+        ]);
+      }
+      return { ok: false, status: 404, headers: { get: () => 'application/json' },
+               json: async () => ({ detail: 'not mocked' }) };
+    };
+    w.document.getElementById('llmModel').value = 'Qwen/Qwen3.8-27B-FP8';
+    w.document.getElementById('chatInput').value = 'What paths does the office account have?';
+    await w.sendChat();
+    ok(queries === 1, 'three identical calls execute the graph query once', queries);
+    ok(n === 3, 'the repeat round forces one final answer', n);
+    ok(bodies[2] && !bodies[2].tools, 'that final pass sends no tools', !!bodies[2]?.tools);
+    const traces = [...w.document.querySelectorAll('#chat-msgs .cmsg-tool')]
+      .map(e => e.textContent);
+    ok(traces.some(t => /not run again/.test(t)),
+       'the operator sees that the repeat was not run', traces.join(' | ').slice(0, 200));
+    const answer = [...w.document.querySelectorAll('#chat-msgs .cmsg-asst')].pop();
+    ok(answer && /no outbound path/.test(answer.textContent),
+       'the turn ends with the answer', answer && answer.textContent.slice(0, 120));
+  }
+
   console.log(`\n${failures ? 'FAILED' : 'PASSED'} — ${checks - failures}/${checks} checks`);
   process.exit(failures ? 1 : 0);
 })();
