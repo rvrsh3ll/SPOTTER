@@ -669,6 +669,35 @@ def _wait_clone_process(
     return timed_out
 
 
+def kill_switch_block(
+    proxy: dict[str, Any] | None,
+    options: dict[str, Any] | None = None,
+    *,
+    kill_switch: bool = False,
+    opsec: dict[str, Any] | None = None,
+) -> str:
+    """Empty when a clone may contact the target. Otherwise the refusal.
+
+    Armed from the explicit flag or from opsec.kill_switch. The running
+    site-clone API forwards the opsec object on every start, so a bind-mounted
+    copy of this module enforces the switch without a new image.
+    """
+    armed = bool(kill_switch) or (
+        isinstance(opsec, dict) and opsec.get("kill_switch") is True
+    )
+    if not armed:
+        return ""
+    opts = normalize_options(options)
+    if not normalize_proxy(proxy if isinstance(proxy, dict) else None):
+        return "Kill switch is on and no proxy is established"
+    if not opts.get("respect_opsec"):
+        return (
+            "Kill switch is on. Site Clone requires Respect OPSEC so the "
+            "download uses the proxy."
+        )
+    return ""
+
+
 def run_clone(
     url: str,
     job_dir: str | Path,
@@ -676,10 +705,21 @@ def run_clone(
     opsec: dict[str, Any] | None = None,
     proxy: dict[str, Any] | None = None,
     progress_cb: Any = None,
+    kill_switch: bool = False,
 ) -> dict[str, Any]:
     """Execute HTTrack, analyze the tree, return a job result dict (no secrets)."""
     url = sanitize_url(url)
     options = normalize_options(options)
+    blocked = kill_switch_block(proxy if isinstance(proxy, dict) else None, options,
+                                kill_switch=kill_switch, opsec=opsec if isinstance(opsec, dict) else None)
+    if blocked:
+        return {
+            "ok": False,
+            "blocked": True,
+            "error": blocked,
+            "url": url,
+            "options": {k: options[k] for k in DEFAULTS},
+        }
     job_dir = Path(job_dir)
     mirror = job_dir / "mirror"
     mirror.mkdir(parents=True, exist_ok=True)

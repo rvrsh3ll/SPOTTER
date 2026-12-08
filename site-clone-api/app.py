@@ -150,6 +150,7 @@ def _run_job(job_id: str) -> None:
             opsec=job.get("opsec"),
             proxy=job.get("proxy"),
             progress_cb=progress_cb,
+            kill_switch=bool(job.get("kill_switch")),
         )
         job.update({
             "status": "done" if result.get("ok") else "failed",
@@ -189,14 +190,25 @@ def _start(body: dict[str, Any]) -> dict[str, Any]:
     if not SAFE.match(job_id):
         job_id = uuid.uuid4().hex
     options = site_clone.normalize_options(body.get("options") or body)
+    opsec = body.get("opsec") if isinstance(body.get("opsec"), dict) else {}
+    kill_switch = body.get("kill_switch") is True or opsec.get("kill_switch") is True
+    blocked = site_clone.kill_switch_block(
+        body.get("proxy") if isinstance(body.get("proxy"), dict) else None,
+        options,
+        kill_switch=kill_switch,
+        opsec=opsec,
+    )
+    if blocked:
+        raise ValueError(blocked)
     job = {
         "job_id": job_id,
         "campaign_id": campaign_id,
         "url": url,
         "status": "queued",
         "options": options,
-        "opsec": body.get("opsec") or {},
+        "opsec": opsec,
         "proxy": body.get("proxy") or {},
+        "kill_switch": kill_switch,
         "progress": {},
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "cancel": False,

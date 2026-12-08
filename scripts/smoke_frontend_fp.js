@@ -163,6 +163,10 @@ setTimeout(async () => {
   /* ── A. chips render on all four row kinds ───────────────────────────────── */
   section('A · the chip renders on every markable row kind');
   renderCard();
+  ok(!d.getElementById('af-under-review') && !d.querySelector('#pnl-analysis .status-sel'),
+     'Live Analysis has no review-status filter or status control');
+  ok(!cardHtml().includes('Under Review') && !cardHtml().includes('status-sel'),
+     'a stored review status is not shown on the card');
   const nsFor = k => { const c = chipFor(k); return c ? c.dataset.fpns : null; };
   ok(nsFor('Alice Admin') === 'people', 'High-Value Target row carries a people-namespace FP chip', nsFor('Alice Admin'));
   ok(nsFor('DC01.CORP.LOCAL') === 'assets', 'High-Value System row carries an assets-namespace FP chip', nsFor('DC01.CORP.LOCAL'));
@@ -509,6 +513,11 @@ setTimeout(async () => {
   ok(!JSON.stringify(rep.sections).includes('Alice Admin'), 'the analysis export drops the FP target');
   ok(/False positives.*excluded from this report/.test(JSON.stringify(rep.meta)),
      'its meta records the exclusion', JSON.stringify(rep.meta));
+  ok(!rep.meta.some(row => row[0] === 'Status'),
+     'the analysis export has no review status', JSON.stringify(rep.meta));
+  const doc = w._analysisExportDoc(analysisRecord(), 'html');
+  ok(!/>Status:/.test(doc) && !doc.includes('Under Review'),
+     'the printable report has no review status');
 
   /* ── J. the WF10 payload ─────────────────────────────────────────────────── */
   section('J · runAnalysis ships both false_positive buckets');

@@ -2,6 +2,10 @@
 
 The on-disk name is a 32-character hex uuid. The client filename lives only in
 the sidecar meta file, so a crafted name cannot escape the staging root.
+WF06's Detect Format node imports this module directly, so `ingest_staging`
+must be listed in N8N_RUNNERS_EXTERNAL_ALLOW
+(deployment/n8n-task-runners.json). A missing entry is a security violation
+before the node runs, and the upload webhook then returns an empty HTTP 200.
 WF06 resolves a completed id to that path and parses the file in place.
 
 State is files plus an exclusive lock, so more than one gunicorn worker is

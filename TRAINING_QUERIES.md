@@ -23,7 +23,7 @@ and scenario answers more reliable on SPOTTER-specific phrasing.
 |---|---|---|
 | **Open WebUI chat** (`https://chat.spotter.localhost:5443`, select the **SPOTTER** model) | Yes — all 11 tool plugins registered as callable functions | The full tool set, including the AD finder tools (§3), tech/CVE context, and the company-site RAG tool. The most complete surface. |
 | **Dashboard → PROMPT tab** | Yes — its own 19-tool loop: 7 tools run client-side against the browser-cached campaign stores (`get_campaign_context`, `get_osint_recon`, `get_tech_intel`, `get_vulnerabilities`, `get_analysis`, `list_targets`, `search_intel`), and 12 proxy through the WF08 gateway to Neo4j — the 5 graph tools (`search_entities`, `get_dossier`, `get_attack_paths`, `run_cypher`, `get_graph_schema`) plus all 7 AD finders (§3) | Campaign-scoped questions without leaving the dashboard, including the full AD scenario playbook. Does **not** have the tech/CVE-context, company-site, or live attack-narrative tools — ask those in Open WebUI chat. |
-| **Dashboard → Live Analysis → Security Analysis** (WF10) | Runs its own analysis | Attack-path narratives per campaign, filed by triage status. Click, don't chat. |
+| **Dashboard → Live Analysis → Security Analysis** (WF10) | Runs its own analysis | Three cited avenues (identity, exposed technology, mission) for the whole campaign or one organization. A slot with nothing to cite is a gap. Click, don't chat. |
 
 Rule of thumb: **graph, dossier, and AD-finder questions → either chat surface
 (the PROMPT tab is scoped to the campaign open in the dashboard). Tech/CVE-context
@@ -212,9 +212,11 @@ report the `empty_reason`.
   analysis, targets, keyword sweep) and 12 proxy to Neo4j through workflow 08,
   including all 7 AD finders (§3). Open WebUI chat adds the tech/CVE-context
   tools, the company-site RAG tool, and live `generate_attack_narrative` on top.
-- **Attack narratives belong to Live Analysis.** WF10 generates and files them
-  per campaign with triage status; Tech Intel panels answer technology
-  questions, not attack planning.
+- **Attack narratives belong to Live Analysis.** WF10 files three cited avenues
+  per run, for the whole campaign or one organization. `get_analysis` reads that
+  saved record. Do not invent a second chain. Tech Intel panels answer technology
+  questions. When the campaign has more than one organization, the chips under
+  the Tech Intel header show one target at a time.
 - **Groups vs individuals.** `get_attack_paths` and `get_shortest_path_to_tier0`
   take user names. Group questions ("who's in Domain Admins?") go to
   `run_cypher`. The adapter was trained on this distinction — if you see

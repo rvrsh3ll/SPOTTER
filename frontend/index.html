@@ -819,6 +819,13 @@ button.qa { background: none; cursor: pointer; }
 
 /* ── spinner & toast ─────────────────────────────────────────────── */
 .sp { display: inline-block; font-family: var(--mono); color: var(--dim); width: 12px; margin-left: 4px; }
+/* adminNote() writes a full sentence into this span. The 12px spinner width
+   wraps that sentence one glyph per line and, because .sh is space-between,
+   paints it as a strip down the right edge of the section, over the controls. */
+#admin-secret-note {
+  width: auto; max-width: min(480px, 50%);
+  white-space: normal; line-height: 1.45; text-align: right;
+}
 #tc { position: fixed; top: 52px; right: 12px; display: flex; flex-direction: column; gap: 5px; z-index: 100; }
 .toast {
   background: var(--surface); border: 1px solid var(--border); border-radius: 2px;
@@ -1180,6 +1187,20 @@ details.sub-det[open] .sub-sum::before { content: '\25BE  '; }
 .infra-egress .eg-btn:hover { opacity: 1; }
 .infra-egress .eg-btn:disabled { opacity: .3; cursor: default; }
 
+/* Kill switch. Sits under the egress strip because it decides whether that
+   strip, and every job below it, is allowed to leave the host at all. */
+.infra-kill {
+  display: flex; align-items: flex-start; gap: 14px; flex-wrap: wrap;
+  padding: 9px 13px; margin: -4px 0 8px;
+  border-left: 2px solid var(--border); border-radius: 0 2px 2px 0;
+  background: rgba(255,255,255,.02);
+  font-family: var(--mono); font-size: 11px; line-height: 1.55;
+}
+.infra-kill.is-armed { border-left-color: var(--data); color: var(--data); background: rgba(61,143,188,.07); }
+.infra-kill.is-block { border-left-color: var(--accent); color: var(--accent); background: rgba(184,58,74,.08); }
+.infra-kill .radio-opt { letter-spacing: .08em; text-transform: uppercase; color: inherit; }
+.infra-kill-state { flex: 1 1 280px; }
+
 /* Country pickers. A <select multiple> is used on purpose: it is the one
    control that survives with no JS, reports its selection natively, and makes
    "nothing selected" visibly different from "everything selected". */
@@ -1201,44 +1222,15 @@ details.sub-det[open] .sub-sum::before { content: '\25BE  '; }
 
 /* ── live analysis ────────────────────────────────────────────────── */
 #panels:has(#pnl-analysis.on) { padding: 24px 28px; }
-.af-row { display: flex; gap: 5px; margin-bottom: 18px; flex-wrap: wrap; }
-.af-btn {
-  padding: 4px 13px; font-family: var(--mono); font-size: 8px; letter-spacing: .12em;
-  text-transform: uppercase; border: 1px solid var(--border); border-radius: 2px;
-  background: var(--surface); color: var(--dim); cursor: pointer;
-  transition: border-color .15s, color .15s;
-}
-.af-btn:hover { border-color: var(--text); color: var(--text); }
-.af-btn.on { border-color: var(--data); color: var(--data); background: rgba(61,143,188,.07); }
 
 .an-card {
   background: var(--surface); border: 1px solid var(--border);
   border-radius: 3px; padding: 16px 18px; margin-bottom: 14px;
-  position: relative; overflow: hidden;
 }
-.an-card::before {
-  content: ''; position: absolute; left: 0; top: 0; bottom: 0;
-  width: 2px; border-radius: 3px 0 0 3px;
-}
-.an-card.st-under-review::before { background: var(--warn); }
-.an-card.st-complete::before     { background: var(--data); }
-.an-card.st-archived::before     { background: var(--dim);  }
-.an-card.st-closed::before       { background: var(--border); opacity: .5; }
 
 .an-hdr { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px; gap: 12px; }
 .an-title { font-family: var(--mono); font-size: 11px; color: var(--text); letter-spacing: .04em; }
 .an-meta  { font-family: var(--mono); font-size: 9px; color: var(--dim); margin-top: 3px; }
-
-.status-sel {
-  background: var(--surface2); border: 1px solid var(--border);
-  border-radius: 2px; color: var(--dim); font-family: var(--mono);
-  font-size: 9px; padding: 3px 8px; cursor: pointer; flex-shrink: 0;
-}
-.status-sel:focus { outline: none; border-color: var(--accent); }
-.status-sel.st-under-review { border-color: rgba(196,124,50,.4); color: var(--warn); }
-.status-sel.st-complete     { border-color: rgba(61,143,188,.4);  color: var(--data); }
-.status-sel.st-archived     { color: var(--dim); }
-.status-sel.st-closed       { opacity: .5; }
 
 /* ── analysis export controls ─────────────────────────────────────── */
 .an-hdr-ctl { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
@@ -1250,20 +1242,22 @@ details.sub-det[open] .sub-sum::before { content: '\25BE  '; }
 .an-exp-btn { padding: 4px 8px; font-size: 8px; }
 
 .an-summary {
-  font-family: var(--sans); font-size: 11px; color: var(--dim);
-  line-height: 1.55; margin-bottom: 14px;
+  font-family: var(--sans); font-size: 13px; color: var(--text);
+  line-height: 1.6; margin-bottom: 14px; white-space: pre-line;
 }
 
 .scenario-blk {
   background: var(--surface2); border: 1px solid var(--border);
   border-radius: 2px; padding: 10px 13px; margin-bottom: 8px;
 }
+.scenario-blk.scenario-gap { border-style: dashed; }
 .scenario-id {
   font-family: var(--mono); font-size: 8px; letter-spacing: .2em;
   color: var(--accent); text-transform: uppercase; margin-bottom: 4px;
 }
-.scenario-name { font-family: var(--mono); font-size: 11px; color: var(--text); margin-bottom: 6px; }
-.scenario-chain { font-family: var(--sans); font-size: 11px; color: var(--dim); line-height: 1.55; margin-bottom: 5px; }
+.scenario-name { font-family: var(--sans); font-size: 13px; font-weight: 600; color: var(--text); margin-bottom: 8px; }
+.scenario-chain { font-family: var(--sans); font-size: 13px; color: var(--text); line-height: 1.6; margin-bottom: 8px; white-space: pre-line; }
+.scenario-cite { font-family: var(--mono); font-size: 8px; color: var(--dim); margin-top: 6px; }
 .scenario-meta {
   display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px;
 }
@@ -1900,6 +1894,9 @@ details.ti-collapse:not([open]) > summary.ti-section .ti-chev::before { content:
 }
 .dr-dom-chip.on { background: rgba(61,143,188,.16); border-color: var(--data); color: var(--text); }
 .dr-dom-chip.dr-dom-pending { color: var(--dim); border-style: dashed; }
+/* Tech Intel uses the same chips. The row sits under the tab header so a long
+   organization list wraps instead of crushing Run Tech Inventory. */
+.ti-target-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: -6px 0 14px; }
 .dr-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-bottom: 18px; }
 .dr-card { background: var(--surface); border: 1px solid var(--border); border-radius: 2px; padding: 12px 14px; }
 .dr-card-title { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px;
@@ -2128,8 +2125,9 @@ details.ti-collapse:not([open]) > summary.ti-section .ti-chev::before { content:
           Each additional organization has its own <strong>ENRICH DOMAIN</strong> action,
           the same domain OSINT run as the primary Company Email button, and
           <strong>Send URLs to Active</strong> to clone a site. Results for every
-          enriched domain appear in Live Analysis &rsaquo; Domain Recon; switch
-          domains there when more than one has been run.
+          enriched domain appear in Live Analysis &rsaquo; Domain Recon and on
+          the Tech Intel tab; switch the domain or organization there when more
+          than one has been run.
         </span>
         <div id="obj-orgs"></div>
         <button class="btn" type="button" id="obj-add-org" onclick="objAddOrgCard()" style="margin-bottom:6px;">Add organization</button>
@@ -2167,6 +2165,20 @@ ROE: No destructive actions. C2 callbacks limited to business hours. Notify clie
         <span class="eg-spacer"></span>
         <button class="eg-btn" id="infra-egress-btn" onclick="infraRefreshEgress()">Recheck egress</button>
       </div>
+
+      <div id="infra-kill" class="infra-kill">
+        <label class="radio-opt" style="gap:8px;" for="infra-kill-switch">
+          <input type="checkbox" id="infra-kill-switch" onchange="infraKillSwitchChanged()">
+          Kill switch
+        </label>
+        <span id="infra-kill-state" class="infra-kill-state">Off. Direct connections are allowed.</span>
+      </div>
+      <span class="infra-note" style="display:block;margin:0 0 16px;">
+        Applies to the saved proxy profile, on this browser, across campaigns.
+        While the switch is on, domain recon, enrichment, site clone, and the egress
+        check leave only through a proxy that is up. A closed proxy is refused.
+        Shodan and FOFA Bypass Proxy does not open a direct hop while the switch is armed.
+      </span>
 
       <div class="sh">Infrastructure</div>
       <div id="infra-summary" class="obar">
@@ -2860,6 +2872,10 @@ ROE: No destructive actions. C2 callbacks limited to business hours. Notify clie
             <button class="btn btn-p" id="dr-run" onclick="toggleDrMenu(event)" title="Choose which OSINT sources to enrich for this domain">DOMAIN RECON &#9662;</button>
             <div class="act-menu" id="dr-menu" style="display:none;">
               <div class="act-item" onclick="runDomainRecon(null,['all'])">Enrich All</div>
+              <div class="act-item" onclick="runDomainReconMany('org')"
+                   title="Every source, for each domain on the organization that owns the focused domain">Enrich this organization</div>
+              <div class="act-item" onclick="runDomainReconMany('all')"
+                   title="Every source, for every configured domain, one domain at a time">Enrich every domain</div>
               <hr class="act-sep">
               <div class="act-item" onclick="runDomainRecon(null,['shodan'])">Enrich Shodan.io</div>
               <div class="act-item" onclick="runDomainRecon(null,['fofa'])">Enrich FOFA.io</div>
@@ -2890,7 +2906,7 @@ ROE: No destructive actions. C2 callbacks limited to business hours. Notify clie
            (summary, admin strip, full credential list) joined with WF10's
            per-person credential and breach rollups. Deliberately a sibling of
            both halves rather than inside either — see the block comment above
-           _fxDomainBlocks for why, and why it ignores the status filter. -->
+           _fxDomainBlocks. -->
       <div class="ti-section" id="fx-head" style="display:none;">Credential &amp; Breach Exposure &mdash; Titus + Flare
         <span style="display:flex;gap:8px;align-items:center;">
           <span id="fx-src" style="font-family:var(--mono);font-size:8px;color:var(--dim);letter-spacing:.06em;"></span>
@@ -2905,6 +2921,8 @@ ROE: No destructive actions. C2 callbacks limited to business hours. Notify clie
       <!-- ── Security Analysis ─────────────────────────────── -->
       <div class="ti-section">Security Analysis
         <span style="display:flex;gap:8px;align-items:center;">
+          <select id="an-scope" class="btn" style="display:none;font-size:9px;padding:1px 5px;max-width:240px;"
+                  title="Score the whole campaign, or only one organization"></select>
           <button class="btn btn-p" id="an-run" onclick="runAnalysis()">Run Analysis</button>
           <button class="btn" id="an-fp-btn" onclick="toggleShowFP()" style="display:none;"
             title="False positives are hidden from these cards, the Targets tab, the exports, the Prompt tab and the next analysis. Reveal them here to clear the mark.">False positives (0)</button>
@@ -2919,14 +2937,6 @@ ROE: No destructive actions. C2 callbacks limited to business hours. Notify clie
         No mission statement found — define objectives in the <strong>Objectives</strong> tab to guide Analysis LLM targeting.
       </div>
 
-      <div class="af-row" role="group" aria-label="Filter analyses by status">
-        <button class="af-btn on" id="af-all"          onclick="setAnalysisFilter('all')">All</button>
-        <button class="af-btn"    id="af-under-review" onclick="setAnalysisFilter('under-review')">Under Review</button>
-        <button class="af-btn"    id="af-complete"     onclick="setAnalysisFilter('complete')">Complete</button>
-        <button class="af-btn"    id="af-archived"     onclick="setAnalysisFilter('archived')">Archived</button>
-        <button class="af-btn"    id="af-closed"       onclick="setAnalysisFilter('closed')">Closed</button>
-      </div>
-
       <div id="analysis-list" aria-live="polite"></div>
 
     </section>
@@ -2934,8 +2944,8 @@ ROE: No destructive actions. C2 callbacks limited to business hours. Notify clie
     <!-- ── TECH INTEL ──────────────────────────────────────────── -->
     <section class="pnl" id="pnl-tech" role="tabpanel">
 
-      <div class="sh">Tech Intel
-        <span style="display:flex;gap:6px;align-items:center;">
+      <div class="sh" style="flex-wrap:wrap;gap:8px;">Tech Intel
+        <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end;">
           <span id="ti-cache-age" style="font-family:var(--mono);font-size:8px;color:var(--dim);letter-spacing:.06em;" aria-live="polite"></span>
           <label style="font-family:var(--mono);font-size:8px;letter-spacing:.08em;color:var(--dim);display:flex;gap:5px;align-items:center;cursor:pointer;"
                  title="Only devices whose last logon or machine-password timestamp falls inside the window. Applies on the next run.">
@@ -2947,6 +2957,10 @@ ROE: No destructive actions. C2 callbacks limited to business hours. Notify clie
           <button class="btn btn-p" id="ti-run" onclick="runTechInventory()">Run Tech Inventory</button>
           <span class="sp" id="tisp" aria-live="polite"></span>
         </span>
+      </div>
+      <div id="ti-target-row" class="ti-target-row" style="display:none;" aria-label="Target shown in Tech Intel">
+        <span id="ti-domain-badge" style="font-family:var(--mono);font-size:9px;color:var(--data);padding:1px 7px;border:1px solid rgba(61,143,188,.25);border-radius:1px;display:none;"></span>
+        <span id="ti-domain-picks" class="dr-dom-picks" style="display:none;"></span>
       </div>
 
       <div id="ti-empty" class="obar">
@@ -3401,6 +3415,11 @@ ROE: No destructive actions. C2 callbacks limited to business hours. Notify clie
 /* ── state ── */
 let pendingFile = null;
 let _tiData = null;
+/* Unfiltered inventory. The tab renders _tiData, which is _tiDataFull narrowed
+   to the organization or domain the operator picked. The cache keeps the full
+   payload so switching targets does not throw the other orgs away. */
+let _tiDataFull = null;
+let _tiFocusKey = null;
 const SF = ['|','/','-','\\'];
 const SH = {};
 
@@ -4660,6 +4679,21 @@ function infraKey() { return INFRA_KEY + campSuffix(); }
    data — scoping it would hide a live tunnel the moment you switch campaigns. */
 const INFRA_TUNNEL_KEY = 's.infrastructureTunnel';
 
+/* Same reason. The kill switch is a posture for this browser: switching
+   campaigns must not disarm it. It is not stored inside the proxy profile. */
+const INFRA_KILL_KEY = 's.infraKillSwitch';
+
+/* Last Tor status the sidecar reported. A listening SOCKS port is not enough:
+   Tor accepts connections at 0% bootstrap and then hangs. */
+let _infraTorLive = { running: false, bootstrapped: false };
+
+/* Webhooks that contact something outside the compose network. Graph, chat,
+   and settings calls stay available while the switch is blocking the internet. */
+const INFRA_EGRESS_WEBHOOKS = new Set([
+  'domain-recon', 'enrich-individual', 'super-enrich', 'tech-enrich',
+  'flare-ingest', 'site-clone', 'russian-corporate',
+]);
+
 /* The managed Tor client runs in the same sidecar as the SSH tunnel, so its
    SOCKS port is reachable from the other containers under the service name and
    is never published to the host. */
@@ -5185,6 +5219,8 @@ function infraLoadForm({ resetSecrets = false } = {}) {
     })
     .catch(() => {});
 
+  infraRenderKillSwitch();
+
   // Tor status is an internal sidecar read, so it is safe on every load. The
   // egress check is NOT: it leaves the network. It fires from sw('infra') —
   // an operator actually opening the tab — never from the page-load init.
@@ -5249,6 +5285,7 @@ function infraSave() {
   }
   saveInfraConfig(cfg);
   infraRenderSummary(cfg);
+  infraRenderKillSwitch();
   // Saving changes what the outside world sees, so the notifier is re-checked
   // rather than left showing the previous profile's egress.
   infraRefreshEgress(true).catch(() => {});
@@ -5381,6 +5418,8 @@ function infraTorArmNewnymCooldown(seconds) {
 }
 
 function infraRenderTorStatus(data) {
+  infraRememberTor(data);
+  infraRenderKillSwitch();
   if (!data) return;
   if (data.available === false) {
     infraSetTorButtons(false, false);
@@ -5412,6 +5451,8 @@ async function infraTorRefresh(silent = false) {
     infraRenderTorStatus(data);
     return data;
   } catch (e) {
+    infraRememberTor(null);
+    infraRenderKillSwitch();
     infraSetTorButtons(false);
     infraSetTorStatusBar('Tor status check failed: ' + e.message, 'err');
     if (!silent) toast('Tor status check failed: ' + e.message, 'err');
@@ -5564,6 +5605,10 @@ function infraRenderEgress(data) {
   if (!data) return;
   const clock = new Date().toLocaleTimeString();
 
+  if (data.blocked) {
+    infraSetEgress('err', 'EGRESS — blocked', data.error || 'Kill switch is on. No lookup was sent.');
+    return;
+  }
   if (!data.ip) {
     const why = (data.errors || []).slice(0, 2).join(' | ') || data.error || 'no address returned';
     infraSetEgress('err', 'EGRESS — unknown', `${data.via || 'direct'} · ${why} · ${clock}`);
@@ -5615,12 +5660,21 @@ async function infraRefreshEgress(silent = false) {
 
   try {
     const cfg = infraReadForm();
+    if (infraKillSwitchOn()) {
+      const est = infraProxyEstablished(cfg);
+      if (!est.ok) {
+        infraSetEgress('err', 'EGRESS — blocked',
+          'Kill switch is on. ' + est.reason + '. No lookup was sent.');
+        return { ok: false, blocked: true };
+      }
+    }
     const data = await fetchTunnelJson('tunnel/egress', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         proxy: infraProxySpec(cfg) || { type: 'none' },
         user_agent: infraEffectiveUserAgent(cfg),
+        kill_switch: infraKillSwitchOn(),
       }),
     }, { allowNotOk: true });
     infraRenderEgress(data);
@@ -5661,10 +5715,12 @@ function saveInfraTunnelState(nextState) {
     proxyPort: Number(nextState?.proxyPort || 0) || 0,
   };
   localStorage.setItem(INFRA_TUNNEL_KEY, JSON.stringify(s));
+  if (typeof infraRenderKillSwitch === 'function') infraRenderKillSwitch();
 }
 
 function clearInfraTunnelState() {
   localStorage.removeItem(INFRA_TUNNEL_KEY);
+  if (typeof infraRenderKillSwitch === 'function') infraRenderKillSwitch();
 }
 
 function infraSetManagedButtons(running) {
@@ -6315,6 +6371,126 @@ function infraUseTunnelProxy() {
   toast(st.running ? 'SOCKS proxy now points to managed SSH tunnel' : 'SOCKS proxy now points to local SSH tunnel', 'ok');
 }
 
+function infraKillSwitchOn() {
+  try { return localStorage.getItem(INFRA_KILL_KEY) === '1'; } catch { return false; }
+}
+
+function infraRememberTor(data) {
+  const tor = data && data.tor;
+  _infraTorLive = {
+    running: !!(data && data.running && tor),
+    bootstrapped: !!(tor && tor.bootstrapped),
+  };
+}
+
+/* Saved profile, plus the live Tor / tunnel state. An external HTTP or SOCKS
+   endpoint counts as configured here; the workflow still refuses it when the
+   port is closed. Loopback does not: 127.0.0.1 inside a container is not the
+   operator's ssh -D. */
+function _infraManagedProxyHost(host) {
+  const h = String(host || '').toLowerCase();
+  return h === String(INFRA_TOR_HOST).toLowerCase() || h === 'ssh-tunnel-api';
+}
+
+function infraProxyEstablished(cfg) {
+  const c = cfg || getInfraConfig();
+  const spec = infraProxySpec(c);
+  if (!spec) return { ok: false, reason: 'no proxy is configured' };
+  const type = c.proxyType;
+  if (type === 'tor') {
+    const host = c.torSocksHost || INFRA_TOR_HOST;
+    if (!_infraManagedProxyHost(host)) {
+      return { ok: true, reason: 'the configured Tor proxy', external: true };
+    }
+    if (_infraTorLive.running && _infraTorLive.bootstrapped) return { ok: true, reason: 'Tor circuits are ready' };
+    if (_infraTorLive.running) return { ok: false, reason: 'Tor is still building circuits' };
+    return { ok: false, reason: 'Tor is not running' };
+  }
+  if (type === 'socks5') {
+    const host = String(c.socksHost || '').toLowerCase();
+    const port = String(c.socksPort || '');
+    if (host === '127.0.0.1' || host === 'localhost' || host === '::1') {
+      return { ok: false, reason: 'the SOCKS endpoint is loopback, which the stack cannot use' };
+    }
+    if (_infraManagedProxyHost(host) && (port === String(INFRA_TOR_PORT) || port === '9050')) {
+      if (_infraTorLive.running && _infraTorLive.bootstrapped) return { ok: true, reason: 'Tor circuits are ready' };
+      if (_infraTorLive.running) return { ok: false, reason: 'Tor is still building circuits' };
+      return { ok: false, reason: 'Tor is not running' };
+    }
+    if (_infraManagedProxyHost(host)) {
+      if (getInfraTunnelState().running) return { ok: true, reason: 'the managed tunnel is running' };
+      return { ok: false, reason: 'the managed SSH tunnel is not running' };
+    }
+    return { ok: true, reason: 'the configured SOCKS proxy', external: true };
+  }
+  if (type === 'http') return { ok: true, reason: 'the configured HTTP proxy', external: true };
+  return { ok: false, reason: 'no proxy is configured' };
+}
+
+function infraRenderKillSwitch() {
+  const box = document.getElementById('infra-kill-switch');
+  const bar = document.getElementById('infra-kill');
+  const state = document.getElementById('infra-kill-state');
+  const on = infraKillSwitchOn();
+  if (box) box.checked = on;
+  if (!bar || !state) return;
+  if (!on) {
+    bar.className = 'infra-kill';
+    state.textContent = 'Off. Direct connections are allowed.';
+    return;
+  }
+  const est = infraProxyEstablished();
+  if (!est.ok) {
+    bar.className = 'infra-kill is-block';
+    state.textContent = 'Armed. Internet is blocked — ' + est.reason + '.';
+    return;
+  }
+  bar.className = 'infra-kill is-armed';
+  state.textContent = est.external
+    ? 'Armed. Internet traffic must use the configured proxy. A proxy that is not accepting connections is refused.'
+    : 'Armed. Internet traffic must use the proxy (' + est.reason + '). Direct connections are blocked.';
+  const ip = document.getElementById('infra-egress-ip');
+  if (ip && /blocked/i.test(ip.textContent || '')) infraRefreshEgress(true).catch(() => {});
+}
+
+function infraKillSwitchChanged() {
+  const on = !!document.getElementById('infra-kill-switch')?.checked;
+  try { localStorage.setItem(INFRA_KILL_KEY, on ? '1' : '0'); } catch {}
+  infraRenderKillSwitch();
+  // The strip still shows the previous answer until it is asked again. Arming
+  // the switch with no proxy rewrites that to "blocked" without a lookup.
+  infraRefreshEgress(true).catch(() => {});
+}
+
+function _infraRequestBody(opts) {
+  try {
+    const b = JSON.parse((opts && opts.body) || '{}');
+    return b && typeof b === 'object' && !Array.isArray(b) ? b : {};
+  } catch { return {}; }
+}
+
+/* Empty string means the request may proceed. A sentence means fetchJson
+   throws it and the webhook is not sent. */
+function infraEgressDenied(url, opts) {
+  if (!infraKillSwitchOn()) return '';
+  const path = _webhookPath(url);
+  if (!INFRA_EGRESS_WEBHOOKS.has(path)) return '';
+  const body = _infraRequestBody(opts);
+  if (path === 'site-clone') {
+    const action = String(body.action || 'start');
+    if (action !== 'start' && action !== 'clone') return '';
+    const options = body.options && typeof body.options === 'object' ? body.options : body;
+    const respect = options.respectOpsec !== undefined ? options.respectOpsec
+      : (options.respect_opsec !== undefined ? options.respect_opsec : true);
+    if (respect === false || respect === 0 || respect === '0' || respect === 'false') {
+      return 'Kill switch is on. Site Clone requires Respect OPSEC so the download uses the proxy.';
+    }
+  }
+  const est = infraProxyEstablished();
+  if (est.ok) return '';
+  return 'Kill switch is on. ' + est.reason + '. This request was not sent.';
+}
+
 /* The proxy CONNECTION only — no SSH credentials. Shared by the webhook
    envelope and the egress check, so the IP the notifier reports is reached the
    same way a workflow would reach it. */
@@ -6367,6 +6543,8 @@ function infraOpsecEnvelope() {
   if (ua) opsec.user_agent = ua;
   const dns = infraEffectiveDnsResolvers();
   if (dns.length) opsec.dns_resolvers = dns;
+  // Site Clone's running API forwards this object and not the top-level flag.
+  if (infraKillSwitchOn()) opsec.kill_switch = true;
   return Object.keys(opsec).length ? { opsec } : {};
 }
 
@@ -6392,6 +6570,7 @@ function infraProxyEnvelope() {
 
 function withInfraPayload(body) {
   const env = { ...infraProxyEnvelope(), ...infraOpsecEnvelope() };
+  if (infraKillSwitchOn()) env.kill_switch = true;
   return Object.keys(env).length ? { ...body, ...env } : body;
 }
 
@@ -6907,6 +7086,7 @@ function _scopeWebhookOpts(url, opts) {
       if (b && typeof b === 'object' && !Array.isArray(b)) {
         const sc = campScope();
         for (const k in sc) if (b[k] === undefined) b[k] = sc[k];
+        if (infraKillSwitchOn()) b.kill_switch = true;
         return { ...opts, body: JSON.stringify(b) };
       }
     }
@@ -6951,6 +7131,8 @@ function _webhookMissingMessage(path, raw) {
 }
 
 async function fetchJson(url, opts) {
+  const denied = infraEgressDenied(url, opts);
+  if (denied) throw new Error(denied);
 
   opts = _scopeWebhookOpts(url, opts || {});
   let resp;
@@ -10446,7 +10628,7 @@ function saveFPScenarios(m)  { localStorage.setItem(('s.fp_scenarios' + campSuff
 
 /* Scenarios have no entity to key on: the LLM invents both the "SCENARIO-1" id and
    the name, and neither survives a re-run — so the RECORD is the namespace. Analysis
-   records are frozen after write (updateAnalysisStatus touches only `status`), which
+   records are frozen after write, which
    makes the array index stable for the record's life, and a.id survives an
    export/import round trip (restoreCampaignLocal retags campaignId, never a.id).
    The LLM's own id rides along so a record ever rewritten in place cannot silently
@@ -11445,7 +11627,7 @@ const CAMP_SCOPED_KEYS = ['s.pinned','s.dossier_enriched','s.hidden_targets','s.
   's.val_targets','s.dev_val_targets',
   's.oos_targets','s.dev_oos_targets','s.show_oos',
   's.fp_targets','s.dev_fp_targets','s.fp_scenarios','s.show_fp',
-  's.tiActiveOnly','s.tiActiveDays','s.notifications_cache'];
+  's.tiActiveOnly','s.tiActiveDays','s.tiFocus','s.notifications_cache'];
 
 /* Remove the per-target annotation/cache maps for one campaign id. */
 function clearCampaignAnnotations(campId) {
@@ -12894,7 +13076,6 @@ function spotterDataInventory() {
       ? [
           anals.length + ' record(s)',
           'latest ' + (age(latest.timestamp) || 'unknown'),
-          'status ' + (latest.status || '?'),
           // "of N scored" when WF10 clipped its ranking, so the model doesn't
           // report the shipped slice as the campaign's whole roster.
           (latest.targets || []).length + ' targets'
@@ -13021,7 +13202,7 @@ function _objectivesPromptBlock() {
     lines.push('', '## Mission Statement, Goals, and Rules of Engagement', obj.missionStatement, '');
     lines.push('Use the mission statement and ROE above to:');
     lines.push('1. Prioritize targets that align with the stated objectives.');
-    lines.push('2. Suggest attack scenarios that achieve the mission goals.');
+    lines.push('2. When you discuss attack scenarios, cite a person, technology, or gap already stored in the analysis, and name the next review, enrich, or validate action.');
     lines.push('3. Flag any potential ROE violations before recommending a technique.');
     lines.push('4. Score and rank targets against mission alignment in addition to raw AD privilege scores.');
   }
@@ -13261,7 +13442,7 @@ function _toolTechIntel(args) {
 const ANALYSIS_SECTIONS = {
   // *Total keys are the size of the ranking WF10 scored; the arrays are the slice
   // it shipped. Both travel together so an answer can say which one it is reading.
-  summary:        ['timestamp','status','summary','objectiveAlignment','missionStatement','individualsCount','operatorTags','targetsTotal','deviceTargetsTotal'],
+  summary:        ['timestamp','summary','objectiveAlignment','missionStatement','individualsCount','operatorTags','targetsTotal','deviceTargetsTotal'],
   targets:        ['targets','targetsTotal'],
   devices:        ['deviceTargets','deviceTargetsTotal'],
   scenarios:      ['scenarios'],
@@ -13284,7 +13465,7 @@ function _toolAnalysis(args) {
     return {
       status: 'ok',
       records: list.map((a, i) => ({
-        index: i, id: a.id, timestamp: a.timestamp, status: a.status,
+        index: i, id: a.id, timestamp: a.timestamp,
         targets: (a.targets || []).length, device_targets: (a.deviceTargets || []).length,
         scenarios: (a.scenarios || []).length, individuals_evaluated: a.individualsCount || 0,
       })),
@@ -13318,7 +13499,7 @@ function _toolAnalysis(args) {
   return {
     status: 'ok',
     section,
-    record: { id: rec.id, timestamp: rec.timestamp, status: rec.status, campaign: rec.campaignName || rec.campaignId },
+    record: { id: rec.id, timestamp: rec.timestamp, campaign: rec.campaignName || rec.campaignId },
     data: out,
     excluded: rec._excluded,
     available_sections: Object.keys(ANALYSIS_SECTIONS).concat(['all']),
@@ -16589,11 +16770,10 @@ function saveObjectives() {
 /* ════════════════════════════════════════════════════════════════
    LIVE ANALYSIS — Analysis LLM enriched targeting
    Results stored in localStorage as s.analyses[] per campaign.
-   Each record: { id, campaignId, campaignName, timestamp, status,
+   Each record: { id, campaignId, campaignName, timestamp,
                   missionStatement, targets[], scenarios[], summary,
                   individualsCount }
    ════════════════════════════════════════════════════════════════ */
-let analysisFilter = 'all';
 
 function getAnalyses() { try { return JSON.parse(localStorage.getItem('s.analyses') || '[]'); } catch { return []; } }
 /* Records now carry their own target / system / principal lists, so a long
@@ -16623,30 +16803,22 @@ function saveAnalyses(a) {
   }
 }
 
-function setAnalysisFilter(f) {
-  analysisFilter = f;
-  ['all','under-review','complete','archived','closed'].forEach(s => {
-    document.getElementById('af-'+s).classList.toggle('on', s === f);
-  });
-  renderAnalysisList();
-}
-
 function renderAnalysisList() {
   const ac   = getActiveCamp();
   document.getElementById('an-nocampaign').style.display = ac ? 'none' : 'block';
   const obj  = ac ? (ac.objectives || {}) : {};
   document.getElementById('an-noobjectives').style.display = (ac && !obj.missionStatement) ? 'block' : 'none';
+  _renderAnScope();
 
-  const all  = getAnalyses().filter(a => ac ? a.campaignId === ac.id : true);
-  const list = analysisFilter === 'all' ? all : all.filter(a => a.status === analysisFilter);
-  list.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  const list = getAnalyses().filter(a => ac ? a.campaignId === ac.id : true);
+  list.sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
 
   const el = document.getElementById('analysis-list');
-  // Paint the reveal buttons on BOTH paths: scenario marks outlive an empty filter
-  // view, so an early return here would leave a stale count on #an-fp-btn.
+  // Paint the reveal buttons on both paths so an empty list cannot leave a
+  // stale count on #an-fp-btn.
   _updateMarkBadges();
   if (!list.length) {
-    el.innerHTML = `<div style="font-family:var(--mono);font-size:10px;color:var(--dim);padding:12px 0;">No analysis records${analysisFilter !== 'all' ? ' for filter: ' + analysisFilter : ''} — click <strong>Run Analysis</strong> to generate.</div>`;
+    el.innerHTML = `<div style="font-family:var(--mono);font-size:10px;color:var(--dim);padding:12px 0;">No analysis records — click <strong>Run Analysis</strong> to generate.</div>`;
     return;
   }
 
@@ -17088,21 +17260,31 @@ function renderAnalysisCard(a) {
      hidden. _scrubAnalysis filtered on the same basis. */
   const _scenIdx = new Map((a.scenarios || []).map((s, i) => [s, i]));
   const sBlks = scenarios.map(s => {
-    const diffcls = `scen-diff-${s.difficulty || 'medium'}`;
-    const techs = (s.techniques || []).map(t => `<span class="scen-tag">${esc(t)}</span>`).join('');
-    const objLine = s.objective ? `<div class="scenario-obj" style="font-size:9px;color:var(--data);font-family:var(--mono);margin-bottom:4px;">&#x1F3AF; ${esc(s.objective)}</div>` : '';
+    const gap = s.status === 'gap';
+    const diff = (!gap && s.difficulty) ? String(s.difficulty).toLowerCase() : '';
+    const techs = gap ? '' : (s.techniques || []).map(t => `<span class="scen-tag">${esc(t)}</span>`).join('');
+    const objLine = s.objective ? `<div class="scenario-obj" style="font-size:10px;color:var(--dim);margin:6px 0 4px;">Mission: ${esc(s.objective)}</div>` : '';
+    const nxt = s.next_action
+      ? `<div class="scenario-obj" style="font-size:11px;color:var(--text);margin-bottom:4px;">Next: ${esc(s.next_action)}${s.next_action_why ? ' — ' + esc(s.next_action_why) : ''}</div>`
+      : '';
+    const lensLabels = { identity: 'Identity avenue', exposed_technology: 'Exposed technology', objective: 'Mission avenue' };
+    const lens = lensLabels[s.lens] || (s.lens ? String(s.lens).replace(/_/g, ' ') : '');
+    const idLine = (lens || 'Avenue') + (gap ? ' — gap' : '');
+    const cite = s.id ? `<div class="scenario-cite">Sketch ${esc(s.id)}</div>` : '';
     const sk = _fpScenarioKey(a, s, _scenIdx.has(s) ? _scenIdx.get(s) : 0);
     const fp = !!_fpS[sk];
-    return `<div class="scenario-blk${fp ? ' an-fp' : ''}">
-      <div class="scenario-id">${esc(s.id || 'SCENARIO')}</div>
+    return `<div class="scenario-blk${fp ? ' an-fp' : ''}${gap ? ' scenario-gap' : ''}">
+      <div class="scenario-id">${esc(idLine)}</div>
       <div class="scenario-name">${esc(s.name || '—')}</div>
-      ${objLine}
       <div class="scenario-chain">${esc(s.chain || '')}</div>
+      ${nxt}
+      ${objLine}
+      ${cite}
       <div class="scenario-meta">
-        <span class="scen-tag ${diffcls}">${esc((s.difficulty || 'MEDIUM').toUpperCase())}</span>
+        ${diff ? `<span class="scen-tag scen-diff-${esc(diff)}">${esc(diff.toUpperCase())}</span>` : ''}
         ${techs}
         ${_fpChip('scenario', sk, fp)}
-        ${_correctChip('wf10', a.analysisRunId, `scenarios[${sk}].difficulty`, s.difficulty)}
+        ${diff ? _correctChip('wf10', a.analysisRunId, `scenarios[${sk}].difficulty`, s.difficulty) : ''}
       </div>
     </div>`;
   }).join('');
@@ -17119,11 +17301,11 @@ function renderAnalysisCard(a) {
     ? ` &nbsp;·&nbsp; <span style="color:var(--dim);">${_exHidden} hidden (${_exBits})</span>`
     : '';
 
-  return `<div class="an-card st-${esc(a.status)}" id="ancard-${esc(a.id)}">
+  return `<div class="an-card" id="ancard-${esc(a.id)}">
     <div class="an-hdr">
       <div>
         <div class="an-title">${esc(a.campaignName || a.campaignId || '—')} — Attack Path Analysis</div>
-        <div class="an-meta">${esc(ts)} &nbsp;·&nbsp; ${a.individualsCount || 0} individuals evaluated${_exNote}</div>
+        <div class="an-meta">${esc(ts)} &nbsp;·&nbsp; ${a.individualsCount || 0} individuals evaluated${a.scopeLabel ? ` &nbsp;·&nbsp; ${esc(a.scopeLabel)}` : ''}${_exNote}</div>
       </div>
       <div class="an-hdr-ctl">
         <div class="an-export" role="group" aria-label="Export attack path analysis">
@@ -17133,37 +17315,16 @@ function renderAnalysisCard(a) {
           <button class="btn an-exp-btn" onclick="exportAnalysis('${esc(a.id)}','html')" title="Download a standalone HTML report">HTML</button>
           <button class="btn an-exp-btn" onclick="exportAnalysis('${esc(a.id)}','doc')"  title="Download a Word (.doc) report">Word</button>
         </div>
-        <select class="status-sel st-${esc(a.status)}" onchange="updateAnalysisStatus('${esc(a.id)}', this.value)" aria-label="Analysis status">
-          <option value="under-review" ${a.status==='under-review'?'selected':''}>Under Review</option>
-          <option value="complete"     ${a.status==='complete'    ?'selected':''}>Complete</option>
-          <option value="archived"     ${a.status==='archived'    ?'selected':''}>Archived</option>
-          <option value="closed"       ${a.status==='closed'      ?'selected':''}>Closed</option>
-        </select>
       </div>
     </div>
-    ${a.objectiveAlignment ? `<div class="sh" style="margin-bottom:6px;">Objective Alignment</div><div class="an-summary" style="border-left:2px solid var(--data);">${esc(a.objectiveAlignment)}</div>` : ''}
+    ${a.objectiveAlignment ? `<div class="sh" style="margin-bottom:6px;">Access assessment</div><div class="an-summary" style="border-left:2px solid var(--data);">${esc(a.objectiveAlignment)}</div>` : ''}
     ${a.summary ? `<div class="an-summary">${esc(a.summary)}</div>` : ''}
     ${targets.length ? `<div class="sh" style="margin-bottom:8px;">High-Value Targets</div><div class="tgt-list">${tRows}</div>` : ''}
     ${dRows ? `<div class="sh" style="margin-bottom:8px;">High-Value Systems &#8212; AD computers</div><div class="tgt-list">${dRows}</div>` : ''}
     ${expRow ? `<div class="sh" style="margin-bottom:8px;">Credential &amp; Breach Exposure</div><div class="tgt-list">${expRow}</div>` : ''}
     ${surfRows ? `<div class="sh" style="margin-bottom:8px;">External Attack Surface &#8212; Domain Recon assets &amp; managers</div><div class="tgt-list">${surfRows}</div>` : ''}
-    ${scenarios.length ? `<div class="sh" style="margin-bottom:8px;">Attack Scenarios</div>${sBlks}` : ''}
+    ${scenarios.length ? `<div class="sh" style="margin-bottom:8px;">Access avenues</div>${sBlks}` : ''}
   </div>`;
-}
-
-function updateAnalysisStatus(id, status) {
-  const analyses = getAnalyses();
-  const idx = analyses.findIndex(a => a.id === id);
-  if (idx < 0) return;
-  analyses[idx].status = status;
-  saveAnalyses(analyses);
-  const card = document.getElementById('ancard-' + id);
-  if (card) {
-    ['under-review','complete','archived','closed'].forEach(s => card.classList.toggle('st-'+s, s===status));
-    const sel = card.querySelector('.status-sel');
-    if (sel) ['under-review','complete','archived','closed'].forEach(s => sel.classList.toggle('st-'+s, s===status));
-  }
-  toast('Status updated: ' + status.replace('-', ' '), 'ok');
 }
 
 /* ══════════════════════════════════════════════════════════════════
@@ -17237,7 +17398,6 @@ function _analysisExportDoc(a, mode) {
 
   const genTs = new Date().toLocaleString();
   const anTs  = a.timestamp ? new Date(a.timestamp).toLocaleString() : '—';
-  const status = (a.status || 'under-review').replace('-', ' ');
 
   // High-value targets table
   const tgtRows = targets.map(t => {
@@ -17337,15 +17497,23 @@ function _analysisExportDoc(a, mode) {
 
   // Attack scenarios
   const scBlks = scenarios.map(s => {
-    const diff = (s.difficulty || 'medium').toLowerCase();
-    const techs = (s.techniques || []).map(t => _expTag(t, '')).join(' ');
+    const gap = s.status === 'gap';
+    const diff = (!gap && s.difficulty) ? String(s.difficulty).toLowerCase() : '';
+    const techs = gap ? '' : (s.techniques || []).map(t => _expTag(t, '')).join(' ');
+    const lensLabels = { identity: 'Identity avenue', exposed_technology: 'Exposed technology', objective: 'Mission avenue' };
+    const lens = lensLabels[s.lens] || (s.lens ? String(s.lens).replace(/_/g, ' ') : '');
+    const nxt = s.next_action
+      ? `<div class="sobj">Next: ${esc(s.next_action)}${s.next_action_why ? ' — ' + esc(s.next_action_why) : ''}</div>`
+      : '';
     return `<div class="scenario">
-      <div class="sid">${esc(s.id || 'SCENARIO')}</div>
+      <div class="sid">${esc((lens || 'Avenue') + (gap ? ' — gap' : ''))}</div>
       <div class="sname">${esc(s.name || '—')}</div>
-      ${s.objective ? `<div class="sobj">&#x1F3AF; ${esc(s.objective)}</div>` : ''}
       ${s.chain ? `<div class="schain">${esc(s.chain)}</div>` : ''}
+      ${nxt}
+      ${s.objective ? `<div class="sobj">Mission: ${esc(s.objective)}</div>` : ''}
+      ${s.id ? `<div class="sobj">Sketch ${esc(s.id)}</div>` : ''}
       <div>
-        <span class="diff diff-${esc(diff)}">${esc((s.difficulty || 'MEDIUM').toUpperCase())}</span>
+        ${diff ? `<span class="diff diff-${esc(diff)}">${esc(diff.toUpperCase())}</span>` : ''}
         &nbsp; ${techs}
       </div>
     </div>`;
@@ -17379,11 +17547,10 @@ function _analysisExportDoc(a, mode) {
         <span>Generated: ${esc(genTs)}</span>
         <span>Analysis run: ${esc(anTs)}</span>
         <span>Individuals evaluated: ${esc(a.individualsCount || 0)}</span>
-        <span>Status: ${esc(status)}</span>
       </div>
     </div>
     ${a.missionStatement ? `${section('Mission', `<div class="summary obj-align">${esc(a.missionStatement)}</div>`, true)}` : ''}
-    ${a.objectiveAlignment ? `${section('Objective Alignment', `<div class="summary obj-align">${esc(a.objectiveAlignment)}</div>`, true)}` : ''}
+    ${a.objectiveAlignment ? `${section('Access assessment', `<div class="summary obj-align">${esc(a.objectiveAlignment)}</div>`, true)}` : ''}
     ${a.summary ? `${section('Executive Summary', `<div class="summary">${esc(a.summary)}</div>`, true)}` : ''}
     ${section('High-Value Targets' + slice(targets.length, a.targetsTotal, 'scored'),
       `<table><thead><tr><th>Score</th><th>Name</th><th>Rationale &amp; Indicators</th></tr></thead><tbody>${tgtRows}</tbody></table>`,
@@ -17400,7 +17567,7 @@ function _analysisExportDoc(a, mode) {
     ${surface.length ? section('External Attack Surface',
       `<table><thead><tr><th>Type</th><th>Asset</th><th>Owner / Manager</th></tr></thead><tbody>${sfRows}</tbody></table>`,
       true) : ''}
-    ${section('Attack Scenarios', scBlks, scenarios.length)}
+    ${section('Access avenues', scBlks, scenarios.length)}
     <div class="foot">Generated by SPOTTER &middot; ${esc(genTs)} &middot; This document contains sensitive engagement data. Handle per Rules of Engagement.</div>
   `;
 
@@ -17433,7 +17600,7 @@ th { background: #f0f1f4; font-size: 9px; text-transform: uppercase; letter-spac
 .scenario .sid { font-family: "Courier New", monospace; font-size: 9px; color: #888; letter-spacing: .06em; }
 .scenario .sname { font-size: 13px; font-weight: 600; color: #111; margin: 2px 0 4px; }
 .scenario .sobj { font-family: "Courier New", monospace; font-size: 10px; color: #3d8fbc; margin-bottom: 5px; }
-.scenario .schain { font-size: 11px; color: #333; margin-bottom: 6px; white-space: pre-wrap; }
+.scenario .schain { font-size: 13px; color: #222; margin-bottom: 8px; white-space: pre-wrap; line-height: 1.55; }
 .diff { font-weight: bold; font-size: 10px; letter-spacing: .06em; }
 .diff-high { color: #b83a4a; } .diff-medium { color: #c47c32; } .diff-low { color: #3d8fbc; }
 .classif { text-align: center; font-family: "Courier New", monospace; font-size: 9px; letter-spacing: .15em; color: #b83a4a; border: 1px solid #b83a4a; padding: 4px; margin-bottom: 16px; text-transform: uppercase; }
@@ -18557,10 +18724,9 @@ function buildAnalysisReport(a) {
   a = _scrubAnalysis(a || {}) || {};
   const _ex = a._excluded || { oos: 0, fp: 0 };
   const sections = [];
-  const status = (a.status || 'under-review').replace('-', ' ');
 
   if (a.missionStatement)   sections.push({ key: 'mission',   title: 'Mission',              blocks: [{ type: 'note', text: a.missionStatement }] });
-  if (a.objectiveAlignment) sections.push({ key: 'objective', title: 'Objective Alignment',  blocks: [{ type: 'note', text: a.objectiveAlignment }] });
+  if (a.objectiveAlignment) sections.push({ key: 'objective', title: 'Access assessment',  blocks: [{ type: 'note', text: a.objectiveAlignment }] });
   if (a.summary)            sections.push({ key: 'summary',   title: 'Executive Summary',    blocks: [{ type: 'note', text: a.summary }] });
 
   // A report that silently prints WF10's top slice reads as the whole roster, so
@@ -18617,16 +18783,19 @@ function buildAnalysisReport(a) {
       }) }] });
 
   const scenarios = a.scenarios || [];
-  if (scenarios.length) sections.push({ key: 'scenarios', title: 'Attack Scenarios',
-    blocks: [{ type: 'table', columns: ['ID', 'Name', 'Objective', 'Difficulty', 'Techniques', 'Chain'],
-      rows: scenarios.map(s => [s.id || '', s.name || '—', s.objective || '', (s.difficulty || 'medium').toUpperCase(), (s.techniques || []).join(', '), s.chain || '']) }] });
+  if (scenarios.length) sections.push({ key: 'scenarios', title: 'Access avenues',
+    blocks: [{ type: 'table', columns: ['ID', 'Lens', 'Name', 'Status', 'Objective', 'Difficulty', 'Next', 'Techniques', 'Chain'],
+      rows: scenarios.map(s => [s.id || '', s.lens || '', s.name || '—', s.status || '', s.objective || '',
+        (s.status === 'gap' || !s.difficulty) ? '' : String(s.difficulty).toUpperCase(),
+        [s.next_action, s.next_action_why].filter(Boolean).join(' — '),
+        (s.status === 'gap' ? [] : (s.techniques || [])).join(', '), s.chain || '']) }] });
 
   return {
     title: 'Attack Path Analysis', subject: a.campaignName || a.campaignId || '', fileTag: 'AttackPath', stamp: a.timestamp,
     meta: [
       ['Analysis run', a.timestamp ? new Date(a.timestamp).toLocaleString() : '—'],
+      ...(a.scopeLabel ? [['Scope', a.scopeLabel]] : []),
       ['Individuals evaluated', String(a.individualsCount || 0)],
-      ['Status', status],
       ['Out of scope', _ex.oos ? `${_ex.oos} excluded from this report` : 'none'],
       ['False positives', _ex.fp ? `${_ex.fp} excluded from this report` : 'none'],
     ],
@@ -19603,7 +19772,10 @@ function buildOsInventoryReport(data) {
   }];
   return {
     title: 'OS Inventory', subject: (getActiveCamp() || {}).name || '', fileTag: 'OSInventory', stamp: ts,
-    meta: [['Devices', String(data.total_devices || 0)], ['EOL devices', String(data.eol_device_count || 0)]],
+    meta: [
+      ...(data._ti_target ? [['Target', String(data._ti_target)]] : []),
+      ['Devices', String(data.total_devices || 0)], ['EOL devices', String(data.eol_device_count || 0)],
+    ],
     sections,
   };
 }
@@ -19672,6 +19844,7 @@ function buildPerimeterTechReport(data) {
     title: 'Perimeter Technology', subject: (getActiveCamp() || {}).name || '',
     fileTag: 'PerimeterTech', stamp: ts,
     meta: [
+      ...(data._ti_target ? [['Target', String(data._ti_target)]] : []),
       ['Components', String(perim.length)],
       ['In the graph', String(Number(data.perimeter_tech_total) || perim.length)],
       ['Inferred from DNS', String(perim.filter(t => t.platform_basis).length)],
@@ -19799,6 +19972,7 @@ function buildTechIntelReport(data) {
   }
 
   const meta = [
+    ...(data._ti_target ? [['Target', String(data._ti_target)]] : []),
     ['Devices', String(data.total_devices || 0)],
     ['Individuals', String(data.total_individuals || 0)],
     ['EOL devices', String(data.eol_device_count || 0)],
@@ -20152,29 +20326,116 @@ function exportVsSelectedHosts(fmt) {
   _exportReport(buildVulnHostsReport(rows, _vsData || {}), fmt);
 }
 
+/* The Security Analysis scope control. Hidden for a single-organization
+   campaign, where the only run is the whole sketch. "All organizations" sends
+   no focus_domains, which is the campaign-wide run WF10 already does. */
+function _renderAnScope() {
+  const sel = document.getElementById('an-scope');
+  if (!sel) return;
+  const ac = getActiveCamp();
+  const orgs = ac ? objAllOrganizations(ac.objectives || {}) : [];
+  const prev = sel.value;
+  if (orgs.length < 2) {
+    sel.style.display = 'none';
+    sel.innerHTML = '';
+    return;
+  }
+  sel.style.display = '';
+  const opts = ['<option value="all">All organizations</option>'];
+  orgs.forEach((org, i) => {
+    const domains = objOrgDomains(org);
+    const name = org.name || domains[0] || ('Organization ' + (i + 1));
+    const label = name + (org.primary ? ' (primary)' : '');
+    const val = org.primary ? 'primary' : ('org:' + i);
+    opts.push('<option value="' + val + '">' + esc(label) + '</option>');
+  });
+  sel.innerHTML = opts.join('');
+  if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
+}
+
+function _anFocus() {
+  const ac = getActiveCamp();
+  const obj = (ac && ac.objectives) || {};
+  const orgs = objAllOrganizations(obj);
+  const sel = document.getElementById('an-scope');
+  const choice = (sel && sel.style.display !== 'none') ? (sel.value || 'all') : 'all';
+  const all = { scope: 'all', label: 'All organizations', focus_domains: [], focus_primary: false, org: null, orgs };
+  if (choice === 'all' || orgs.length < 2) return all;
+  let org = null;
+  if (choice === 'primary') org = orgs.find(o => o.primary) || null;
+  else {
+    const idx = parseInt(String(choice).replace(/^org:/, ''), 10);
+    org = orgs[idx] || null;
+  }
+  if (!org) return all;
+  const domains = objOrgDomains(org);
+  return {
+    scope: org.primary ? 'primary' : 'org',
+    label: org.name || domains[0] || 'Organization',
+    focus_domains: domains,
+    focus_primary: !!org.primary,
+    org,
+    orgs,
+  };
+}
+
 async function runAnalysis() {
   const ac = getActiveCamp();
   if (!ac) { toast('No active campaign — create one first', 'err'); return; }
 
   const obj = ac.objectives || {};
+  const focus = _anFocus();
+  if (focus.scope !== 'all' && !(focus.focus_domains || []).length) {
+    toast('That organization has no domain — add a domain, email, or URL on it before running a scoped analysis', 'err');
+    return;
+  }
   const btn = document.getElementById('an-run');
   btn.disabled = true; ss('ansp');
   document.getElementById('an-nocampaign').style.display = 'none';
   document.getElementById('an-noobjectives').style.display = 'none';
+
+  let targetName = obj.targetName || '';
+  let additionalIds = obj.additionalIds || '';
+  let companyEmail = obj.companyEmail || '';
+  let companyDomain = _companyDomain() || '';
+  let organizations = objAllOrganizations(obj);
+  if (focus.scope !== 'all' && focus.org) {
+    const org = focus.org;
+    const email = String(org.emails || '').split(/[\s,;]+/).map(t => t.trim()).find(Boolean) || '';
+    if (org.primary) {
+      targetName = obj.targetName || org.name || '';
+      companyEmail = obj.companyEmail || email;
+      additionalIds = obj.additionalIds || '';
+    } else {
+      targetName = org.name || '';
+      companyEmail = email;
+      additionalIds = [org.notes, org.domains, org.urls, org.tech].filter(Boolean).join(', ');
+    }
+    companyDomain = focus.focus_domains[0] || '';
+    organizations = [org];
+  }
+  const scopeLabel = organizations.length > 1 || focus.scope !== 'all'
+    ? (focus.scope === 'all' ? 'All organizations' : focus.label)
+    : '';
 
   try {
     const payload = withInfraPayload({
       campaign_id:          ac.id,
       campaign_name:        ac.name,
       target_type:          obj.targetType        || 'individual',
-      target_name:          obj.targetName        || '',
-      additional_ids:       obj.additionalIds     || '',
-      company_email:        obj.companyEmail      || '',
-      company_email_domain: _companyDomain()      || '',
+      target_name:          targetName,
+      additional_ids:       additionalIds,
+      company_email:        companyEmail,
+      company_email_domain: companyDomain,
       mission_statement:    obj.missionStatement  || '',
-      // Full organization list for broader multi-org campaigns; WF10 reads the
-      // legacy single-org fields above and this array for cross-org links.
-      organizations:        objAllOrganizations(obj),
+      // Whole campaign when focus_domains is empty. A chosen organization
+      // overlays the identity fields above and names the domains WF10 keeps.
+      organizations:        organizations,
+      analysis_scope:       focus.scope,
+      focus_label:          focus.scope === 'all' ? '' : focus.label,
+      focus_primary:        !!focus.focus_primary,
+      focus_domains:        focus.focus_domains || [],
+      campaign_domains:     objCampaignDomains(obj),
       // Targets-tab marks live only in this browser, so WF10 can only weigh them
       // if we ship them with the request. Keys are the target row labels.
       operator_tags: {
@@ -20215,8 +20476,8 @@ async function runAnalysis() {
           id:               Math.random().toString(36).slice(2),
           campaignId:       ac.id,
           campaignName:     ac.name,
+          scopeLabel:       scopeLabel,
           timestamp:        new Date().toISOString(),
-          status:           'under-review',
           analysisRunId:    data.analysis_run_id || '',
           missionStatement: obj.missionStatement || '',
           objectiveAlignment: recovered.objective_alignment || '',
@@ -20242,7 +20503,7 @@ async function runAnalysis() {
         saveAnalyses(analyses);
         persistDisplayedResult('analysis', record.id, record);
         toast('Analysis complete with partial LLM recovery', 'ok');
-        setAnalysisFilter('all');
+        renderAnalysisList();
         _fxAnalysisId = null; initExposure();   // point the section at this run
         return;
       }
@@ -20257,8 +20518,8 @@ async function runAnalysis() {
       id:               Math.random().toString(36).slice(2),
       campaignId:       ac.id,
       campaignName:     ac.name,
+      scopeLabel:       scopeLabel,
       timestamp:        new Date().toISOString(),
-      status:           'under-review',
       analysisRunId:    data.analysis_run_id || '',
       missionStatement: obj.missionStatement || '',
       objectiveAlignment: data.objective_alignment || '',
@@ -20285,7 +20546,8 @@ async function runAnalysis() {
     persistDisplayedResult('analysis', record.id, record);
     const ot = record.operatorTags || {};
     const otNote = (ot.matched || 0) ? `, ${ot.matched} operator-tagged` : '';
-    toast(`Analysis complete — ${record.targets.length} targets, ${record.scenarios.length} scenarios${otNote}`, 'ok');
+    const scopeNote = scopeLabel ? (' — ' + scopeLabel) : '';
+    toast(`Analysis complete — ${record.targets.length} targets, ${record.scenarios.length} scenarios${otNote}${scopeNote}`, 'ok');
     // A mark keyed to a label the graph no longer has is silently weightless —
     // say so rather than letting the operator assume it was honoured.
     if ((ot.unmatched || []).length) {
@@ -20300,7 +20562,7 @@ async function runAnalysis() {
     if ((fpEcho.unmatched || []).length) {
       toast(`${fpEcho.unmatched.length} false-positive mark(s) matched nobody in the graph: ${fpEcho.unmatched.slice(0, 3).join(', ')}`, 'inf');
     }
-    setAnalysisFilter('all');
+    renderAnalysisList();
     _fxAnalysisId = null; initExposure();   // point the section at this run
   } catch(e) {
     toast('Analysis failed: ' + e.message, 'err');
@@ -20569,7 +20831,7 @@ async function runDomainRecon(domainOverride, sources) {
   sources = (Array.isArray(sources) && sources.length) ? sources : ['all'];
 
   const ac = getActiveCamp();
-  if (!ac) { toast('No active campaign — create one first', 'err'); return; }
+  if (!ac) { toast('No active campaign — create one first', 'err'); return false; }
 
   const domain = (domainOverride || _drActiveDomain() || _companyDomain() || '').trim().replace(/^www\./i, '');
   if (domain) _drFocusDomain = domain;
@@ -20582,7 +20844,7 @@ async function runDomainRecon(domainOverride, sources) {
   if (!domain) {
     if (ndEl)  ndEl.style.display  = 'block';
     if (emptyEl) emptyEl.style.display = 'none';
-    return;
+    return false;
   }
 
   if (badge)  { badge.textContent = domain; badge.style.display = ''; }
@@ -20593,7 +20855,8 @@ async function runDomainRecon(domainOverride, sources) {
   // Domain recon is a multi-minute OSINT pull. Tell the operator up front so a
   // 2–4 min spinner is not mistaken for a hang, and so they do not refresh —
   // a mid-run navigation aborts the fetch (proxy 499) while WF13 still finishes.
-  toast('Domain recon started for ' + domain + ' — keep this tab open (often 2–4+ min)…', 'inf');
+  const prog = _drBatch ? (' (' + _drBatchAt + ' of ' + _drBatchOf + ')') : '';
+  toast('Domain recon started for ' + domain + prog + ' — keep this tab open (often 2–4+ min)…', 'inf');
   if (emptyEl) {
     emptyEl.style.display = 'block';
     emptyEl.innerHTML = `<strong>Running domain recon for ${esc(domain)}…</strong><br>`
@@ -20650,7 +20913,7 @@ async function runDomainRecon(domainOverride, sources) {
     if (data.error) {
       toast('Domain recon error: ' + data.error, 'err');
       if (emptyEl) { emptyEl.style.display = 'block'; emptyEl.innerHTML = `Domain recon error: ${esc(data.error)}`; }
-      return;
+      return false;
     }
 
     // Merge onto any existing record for this (campaign, domain). WF13 prunes the
@@ -20706,6 +20969,7 @@ async function runDomainRecon(domainOverride, sources) {
       const why = thcReasonText(data) || 'rate limit reached';
       toast('ip.thc.org passive DNS is incomplete: ' + why + '.', 'inf');
     }
+    return true;
   } catch(e) {
     // A browser-storage failure is not a workflow failure. saveDomainRecons no longer
     // throws, but anything else on the render path could still surface one, and
@@ -20731,10 +20995,94 @@ async function runDomainRecon(domainOverride, sources) {
           + 'Re-run only if those panels stay empty after a few minutes.'
         : `<strong>Domain recon failed:</strong> ${esc(msg)}`;
     }
+    return false;
   } finally {
+    // A batch owns the button until the last domain finishes. Re-enabling here
+    // would let a second click start another recon in the middle of the list.
+    if (!_drBatch) {
+      es('drsp');
+      if (btn) btn.disabled = false;
+    }
+  }
+}
+
+/* How many domains one Live Analysis batch will start. Each domain is its own
+   multi-minute WF13 run, so the cap is explicit and the rest are named. */
+const DR_BATCH_MAX = 12;
+let _drBatch = false;
+let _drBatchAt = 0;
+let _drBatchOf = 0;
+
+function _drScopeDomains(which) {
+  const ac = getActiveCamp();
+  const obj = (ac && ac.objectives) || {};
+  const out = [];
+  const add = (d) => {
+    d = String(d || '').replace(/^www\./i, '').toLowerCase().trim();
+    if (d && out.indexOf(d) < 0) out.push(d);
+  };
+  if (which === 'org') {
+    const focus = _drActiveDomain();
+    const org = focus ? objOrgForDomain(focus, obj) : null;
+    (org ? objOrgDomains(org) : []).forEach(add);
+    if (!out.length && focus) add(focus);
+    return out;
+  }
+  objCampaignDomains(obj).forEach(add);
+  _drKnownDomains().forEach(add);
+  return out;
+}
+
+/* Enrich every source for one organization's domains, or for every configured
+   domain. A single domain is one ordinary run. The operator's focused domain
+   is restored when a batch finishes. */
+async function runDomainReconMany(which) {
+  const drMenu = document.getElementById('dr-menu');
+  if (drMenu) drMenu.style.display = 'none';
+  const ac = getActiveCamp();
+  if (!ac) { toast('No active campaign — create one first', 'err'); return; }
+  const domains = _drScopeDomains(which);
+  if (!domains.length) {
+    toast('No domains configured — add a company email or an organization domain in Objectives', 'err');
+    return;
+  }
+  if (domains.length === 1) return runDomainRecon(domains[0], ['all']);
+
+  const run = domains.slice(0, DR_BATCH_MAX);
+  const skipped = domains.length - run.length;
+  const prev = _drFocusDomain;
+  const btn = document.getElementById('dr-run');
+  if (btn) btn.disabled = true;
+  _drBatch = true;
+  _drBatchOf = run.length;
+  ss('drsp');
+  let okN = 0;
+  let failN = 0;
+  try {
+    if (skipped > 0) {
+      toast('Enriching the first ' + run.length + ' of ' + domains.length
+        + ' domains. ' + skipped + ' more were skipped — open each remaining domain chip to run it.', 'inf');
+    } else {
+      toast('Enriching ' + run.length + ' domains, one at a time. Keep this tab open.', 'inf');
+    }
+    for (let i = 0; i < run.length; i++) {
+      _drBatchAt = i + 1;
+      const okRun = await runDomainRecon(run[i], ['all']);
+      if (okRun) okN++; else failN++;
+    }
+  } finally {
+    _drBatch = false;
+    _drBatchAt = 0;
+    _drBatchOf = 0;
+    _drFocusDomain = prev;
     es('drsp');
     if (btn) btn.disabled = false;
+    try { initDomainRecon(); } catch (_) {}
   }
+  toast('Domain recon finished for ' + okN + ' of ' + run.length + ' domain' + (run.length === 1 ? '' : 's')
+    + (failN ? ' (' + failN + ' failed)' : '')
+    + (skipped ? ('; ' + skipped + ' not started') : ''),
+    failN ? 'inf' : 'ok');
 }
 
 /* ── Domain-wide Flare credential reveal (opt-in, transient) ───────────────
@@ -20861,11 +21209,9 @@ async function toggleDrFlareReveal(on) {
    confirmation and an on-domain one does not.
 
    Cardinality: recon is newest-wins per campaign (_currentDomainRecon), while
-   analyses are a LIST of runs each carrying its own triage status. This
-   section reads one of each and NAMES BOTH in its header. It is deliberately
-   independent of the status filter below it — exposure is graph truth, the
-   filter is finding triage — because exposure rows vanishing when someone
-   archives a run would read as data loss.
+   analyses are a LIST of runs. This section reads one of each and NAMES BOTH
+   in its header, so a campaign with several runs still says which analysis
+   the per-person rollup came from.
 
    CLEARTEXT. This table CAN now show credential values, in expanded rows —
    the earlier claim that it structurally could not is no longer true and was
@@ -21314,7 +21660,7 @@ function _fxRowToggleHandler(e) {
 document.addEventListener('click', _fxRowToggleHandler, true);
 document.addEventListener('keydown', _fxRowToggleHandler, true);
 
-/* Newest analysis for the active campaign, INDEPENDENT of analysisFilter. */
+/* Newest analysis for the active campaign, unless the operator picked another run. */
 function _fxAnalysisList() {
   const ac = getActiveCamp();
   if (!ac) return [];
@@ -21354,16 +21700,15 @@ function initExposure() {
   if (pick) {
     if (list.length > 1) {
       pick.style.display = '';
-      pick.innerHTML = list.map(a => `<option value="${esc(a.id)}"${analysis && a.id === analysis.id ? ' selected' : ''}>${esc(new Date(a.timestamp || '').toLocaleString())} · ${esc(String(a.status || 'under-review').replace('-', ' '))}</option>`).join('');
+      pick.innerHTML = list.map(a => `<option value="${esc(a.id)}"${analysis && a.id === analysis.id ? ' selected' : ''}>${esc(new Date(a.timestamp || '').toLocaleString())}</option>`).join('');
     } else {
       pick.style.display = 'none';
       pick.innerHTML = '';
     }
   }
 
-  // Naming both sources is not decoration: this section ignores the status
-  // filter, so without it a filtered-empty analysis list beside a populated
-  // exposure table looks like a bug.
+  // Naming both sources is not decoration: this section reads one recon record
+  // and one analysis run, and a campaign can hold several of each.
   const src = document.getElementById('fx-src');
   if (src) {
     const bits = [];
@@ -21371,10 +21716,9 @@ function initExposure() {
       const ms = recon.timestamp ? new Date(recon.timestamp).getTime() : 0;
       bits.push((recon.domain || '—') + (ms ? ' · recon ' + _fmtAge(ms) : ''));
     }
-    if (analysis) bits.push('analysis ' + new Date(analysis.timestamp || '').toLocaleString()
-      + ' (' + String(analysis.status || 'under-review').replace('-', ' ') + ')');
+    if (analysis) bits.push('analysis ' + new Date(analysis.timestamp || '').toLocaleString());
     src.textContent = bits.join('  ·  ');
-    src.title = 'Independent of the status filter below — exposure is graph truth, the filter is finding triage.';
+    src.title = 'The domain recon record and the analysis run this section is reading.';
   }
 
   const exp = document.getElementById('fx-export');
@@ -23569,6 +23913,9 @@ function _setTiCacheAge(ts) {
   else    { el.textContent = ''; el.title = ''; }
 }
 function loadTechIntel() {
+  // A campaign switch calls this. Drop the in-memory focus so the next read
+  // picks up THIS campaign's saved target, not the one the operator had open.
+  _tiFocusKey = null;
   tiLoadActivityPrefs();
   const rec = getTechIntelStore()[tiCampKey()];
   if (rec && rec.data) {
@@ -23578,6 +23925,8 @@ function loadTechIntel() {
     document.getElementById('ti-content').style.display = '';
   } else {
     _tiData = null;
+    _tiDataFull = null;
+    _renderTiTargetPicks();
     _setTiCacheAge(null);
     // The export buttons live in the tab header, outside #ti-content, so they
     // survive the display toggle and would offer a stale campaign's data.
@@ -23779,8 +24128,13 @@ function _tiReconTechRows() {
 function _tiReconMatches(v) {
   const names = new Set([_tiNormName(v && v.name), _tiNormName(v && v.product)].filter(Boolean));
   if (!names.size) return [];
-  return _tiReconTechRows().filter(({ t }) =>
-    names.has(_tiNormName(t && t.name)) || names.has(_tiNormName(t && t.product)));
+  const target = (typeof _tiSelectedTarget === 'function') ? _tiSelectedTarget() : null;
+  return _tiReconTechRows().filter(({ t, domain }) => {
+    // The same product on two organizations must not drag the other org's
+    // hosts onto this card. All-targets leaves the join unchanged.
+    if (target && domain && !_tiOwnedByTarget([domain], target)) return false;
+    return names.has(_tiNormName(t && t.name)) || names.has(_tiNormName(t && t.product));
+  });
 }
 
 /* One observation per place Domain Recon saw this product — same shape the
@@ -24869,7 +25223,464 @@ async function runTechInventory() {
   }
 }
 
+/* ── Which organization or domain this tab is showing ─────────────────────
+   Domain Recon already switches per domain. Tech Intel used to paint every
+   target in the sketch as one estate: the primary's AD inventory, plus every
+   other organization's perimeter, mixed together. The chips under the header
+   narrow the same cached payload. 'All' is the unfiltered view. A single
+   target has no choice to make, so it stays a badge and the payload is not
+   filtered — that is the campaign the tab has always shown. */
+function _tiReadFocus() {
+  if (_tiFocusKey != null) return _tiFocusKey;
+  try { _tiFocusKey = localStorage.getItem('s.tiFocus' + campSuffix()) || 'all'; }
+  catch { _tiFocusKey = 'all'; }
+  return _tiFocusKey;
+}
+
+function _tiNormHost(value) {
+  let text = String(value || '').trim().toLowerCase();
+  if (!text) return '';
+  if (text.includes('@')) text = text.split('@').pop();
+  text = text.replace(/^[a-z][a-z0-9+.\-]*:\/\//, '');
+  text = text.split('/')[0].split('?')[0].split('#')[0];
+  text = text.replace(/:\d+$/, '');
+  text = text.replace(/\s*\(apex\)\s*$/, '').trim();
+  text = text.replace(/^www\./, '').replace(/\.$/, '');
+  if (!text || text.indexOf('.') < 1) return '';
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(text)) return '';
+  if (/[^a-z0-9.\-]/.test(text)) return '';
+  return text;
+}
+
+function _tiHostHits(host, domains) {
+  const h = _tiNormHost(host);
+  if (!h || !domains || !domains.length) return false;
+  return domains.some(raw => {
+    const d = _tiNormHost(raw);
+    if (!d) return false;
+    // Equal, or the host is a name under the domain. The other direction
+    // (the domain sitting under the host) would hand a parent AD domain to
+    // every subsidiary target, and the cards above OS Inventory would not move.
+    return h === d || h.endsWith('.' + d);
+  });
+}
+
+/* Domains configured on the campaign's targets, normalized, in chip order. */
+function _tiConfiguredDomains() {
+  const out = [];
+  const seen = new Set();
+  _tiTargets().forEach(t => (t.domains || []).forEach(raw => {
+    const d = _tiNormHost(raw);
+    if (!d || seen.has(d)) return;
+    seen.add(d);
+    out.push(d);
+  }));
+  return out;
+}
+
+/* Configured domains a host belongs to. A longer domain wins over its parent
+   (mail.example.com owns a host that also sits under example.com) so the
+   parent organization does not keep the subsidiary's estate. */
+function _tiOwningDomains(hosts) {
+  const configured = _tiConfiguredDomains();
+  const hit = [];
+  (hosts || []).forEach(h => {
+    const n = _tiNormHost(h);
+    if (!n) return;
+    configured.forEach(d => {
+      if ((n === d || n.endsWith('.' + d)) && hit.indexOf(d) < 0) hit.push(d);
+    });
+  });
+  return hit.filter(d => !hit.some(other => other !== d && other.endsWith('.' + d)));
+}
+
+function _tiOwnedByTarget(hosts, target) {
+  const owned = _tiOwningDomains(hosts);
+  if (!owned.length || !target) return false;
+  return (target.domains || []).some(raw => owned.indexOf(_tiNormHost(raw)) !== -1);
+}
+
+function _tiCollectHosts(row) {
+  const out = [];
+  const push = (v) => {
+    if (v == null) return;
+    if (Array.isArray(v)) { v.forEach(push); return; }
+    String(v).split(/[\s,;]+/).forEach(part => { if (part) out.push(part); });
+  };
+  if (!row || typeof row !== 'object') { push(row); return out; }
+  ['domain', 'host', 'hostname', 'dnshostname', 'url', 'endpoint', 'asset', 'user', 'email']
+    .forEach(k => push(row[k]));
+  push(row.hostnames);
+  push(row.affected_hosts);
+  push(row.personal_emails);
+  const pd = row.primary_device;
+  if (pd && typeof pd === 'object') {
+    push(pd.hostname); push(pd.domain); push(pd.dnshostname);
+  }
+  return out;
+}
+
+function _tiDeviceHosts(hostname, dossiers) {
+  const d = (dossiers && hostname && dossiers[hostname]) || {};
+  return [hostname, d.domain, d.dnshostname, d.hostname];
+}
+
+/* A host under another target's domain is someone else's. A name that matches
+   no configured domain — a SharpHound box called PC1, or an AD domain such as
+   CORP.LOCAL — is the ingested endpoint estate and stays on the primary.
+   Treating that AD domain as "somebody else's" dropped the estate from every
+   organization, so the cards above OS Inventory showed the same numbers on
+   each chip. External rows that name nothing are not handed to the primary;
+   the per-domain recon cache rebuilds those. */
+function _tiKeep(hosts, target, opts) {
+  opts = opts || {};
+  if (_tiOwnedByTarget(hosts, target)) return true;
+  if (_tiOwningDomains(hosts).length) return false;
+  if (opts.noUnattributed) return false;
+  return !!(target && target.primary);
+}
+
+function _tiTargets() {
+  const ac = (typeof getActiveCamp === 'function') ? getActiveCamp() : null;
+  const obj = (ac && ac.objectives) || {};
+  const orgs = (typeof objAllOrganizations === 'function') ? objAllOrganizations(obj) : [];
+  const targets = [];
+  const covered = [];
+  orgs.forEach(o => {
+    const domains = (typeof objOrgDomains === 'function') ? objOrgDomains(o) : [];
+    const name = String((o && o.name) || '').trim();
+    const label = name || domains[0] || '';
+    if (!label) return;
+    domains.forEach(d => covered.push(d));
+    targets.push({
+      key: 'org:' + label.toLowerCase() + '|' + domains.join(','),
+      label: label,
+      domains: domains.slice(),
+      primary: !!(o && o.primary),
+      kind: 'org',
+    });
+  });
+  const known = (typeof _drKnownDomains === 'function') ? _drKnownDomains() : [];
+  known.forEach(d => {
+    if (covered.some(c => _tiHostHits(d, [c]) || _tiHostHits(c, [d]))) return;
+    targets.push({ key: 'dom:' + d, label: d, domains: [d], primary: false, kind: 'domain' });
+  });
+  return targets;
+}
+
+function _tiSelectedTarget() {
+  const targets = _tiTargets();
+  if (targets.length < 2) return null;
+  const key = _tiReadFocus();
+  if (!key || key === 'all') return null;
+  return targets.find(t => t.key === key) || null;
+}
+
+function _renderTiTargetPicks() {
+  const row = document.getElementById('ti-target-row');
+  const picks = document.getElementById('ti-domain-picks');
+  const badge = document.getElementById('ti-domain-badge');
+  const targets = _tiTargets();
+  const selected = _tiSelectedTarget();
+  if (badge) {
+    if (targets.length === 1) {
+      badge.textContent = targets[0].label;
+      badge.title = (targets[0].domains || []).join(', ');
+      badge.style.display = '';
+    } else {
+      badge.textContent = '';
+      badge.title = '';
+      badge.style.display = 'none';
+    }
+  }
+  if (picks) {
+    if (targets.length < 2) {
+      picks.style.display = 'none';
+      picks.innerHTML = '';
+    } else {
+      picks.style.display = '';
+      const allOn = selected ? '' : ' on';
+      let html = '<button type="button" class="dr-dom-chip' + allOn
+        + '" onclick="selectTiTarget(\'all\')">All</button>';
+      html += targets.map((t, i) => {
+        const on = selected && selected.key === t.key ? ' on' : '';
+        const tip = (t.domains || []).join(', ');
+        return '<button type="button" class="dr-dom-chip' + on + '"'
+          + (tip ? ' title="' + esc(tip) + '"' : '')
+          + ' onclick="selectTiTarget(' + i + ')">' + esc(t.label) + '</button>';
+      }).join('');
+      picks.innerHTML = html;
+    }
+  }
+  if (row) row.style.display = targets.length ? 'flex' : 'none';
+}
+
+function selectTiTarget(which) {
+  const targets = _tiTargets();
+  if (which === 'all' || which == null) _tiFocusKey = 'all';
+  else {
+    const t = targets[Number(which)];
+    _tiFocusKey = (t && t.key) || 'all';
+  }
+  try { safeSetItem('s.tiFocus' + campSuffix(), _tiFocusKey); } catch {}
+  if (_tiDataFull) renderTechIntel(_tiDataFull);
+  else _renderTiTargetPicks();
+}
+
+function _tiScopedEmpty(fallback) {
+  const t = _tiSelectedTarget();
+  if (t && !t.primary) {
+    return 'Nothing attributed to ' + esc(t.label)
+      + '. Endpoint inventory with no domain stays on the primary organization.';
+  }
+  return fallback;
+}
+
+function _tiPerimFromRecon(t, plat, domain) {
+  const obs = plat ? [] : ((typeof _drTechObs === 'function') ? _drTechObs(t) : []);
+  const hostnames = [];
+  const ports = [];
+  const devices = [];
+  let ip = '';
+  obs.forEach(o => {
+    if (!ip && o && o.ip) ip = String(o.ip);
+    _tiList(o && o.hostnames).forEach(h => { if (h) hostnames.push(String(h)); });
+    if (o && o.port != null && o.port !== '') ports.push(o.port);
+    const devs = (typeof _drObsDevs === 'function') ? _drObsDevs(o) : _tiList(o && o.devices);
+    devs.forEach(d => { if (d) devices.push(String(d)); });
+  });
+  if (!ip && t && t.ip) ip = String(t.ip);
+  return {
+    name: (t && t.name) || '',
+    vendor: (t && t.vendor) || '',
+    version: (t && t.version) || '',
+    category: (t && t.category) || '',
+    kind: plat ? 'technology' : 'service',
+    cpe: (t && t.cpe) || '',
+    confidence: (t && t.confidence) || '',
+    platform_basis: plat ? ((t && (t.basis || t.platform_basis)) || 'dns') : '',
+    ip: ip,
+    host: plat ? (domain ? domain + ' (apex)' : '') : (hostnames[0] || ip || (t && t.ip) || ''),
+    hostnames: plat ? (domain ? [domain] : []) : hostnames,
+    port: (ports[0] != null && ports[0] !== '') ? ports[0] : ((t && t.port) || ''),
+    ports: ports,
+    domain: domain || '',
+    is_high_value: !!(t && t.is_high_value),
+    cve_count: 0,
+    cves: [],
+    exploit_available: false,
+    poc_count: 0,
+    evidence: (t && t.evidence) || '',
+    devices: devices,
+  };
+}
+
+function _tiOverlayProduct(row, data) {
+  const name = _tiNormName(row.name);
+  const src = (data.perimeter_tech || []).find(s => _tiNormName(s && s.name) === name)
+    || (data.vulnerable_tech || []).find(s => _tiNormName(s && s.name) === name);
+  if (!src) return row;
+  ['cve_count', 'cves', 'cve_match_basis', 'exploit_available', 'poc_count', 'top_pocs',
+   'mitre_techniques', 'composite_risk', 'vendor', 'version', 'category', 'cpe'].forEach(k => {
+    const v = src[k];
+    if (v == null || v === '') return;
+    if (Array.isArray(v) && !v.length) return;
+    const cur = row[k];
+    if (cur == null || cur === '' || cur === 0 || (Array.isArray(cur) && !cur.length)) row[k] = v;
+  });
+  return row;
+}
+
+/* WF12 ships one clipped list for the whole sketch, and a DNS platform is one
+   graph node no matter how many apexes inferred it. For a chosen target, keep
+   the rows that name that target and rebuild the rest from that domain's
+   recon record, which was never mixed. */
+function _tiPerimeterForTarget(data, target) {
+  const shipped = [];
+  (data.perimeter_tech || []).forEach(t => {
+    if (t && t.platform_basis && !_tiCollectHosts(t).some(h => _tiNormHost(h))) return;
+    if (_tiKeep(_tiCollectHosts(t), target, { noUnattributed: true })) shipped.push(t);
+  });
+  const have = new Set(shipped.map(t => _tiNormName(t.name)));
+  _tiReconTechRows().forEach(({ t, plat, domain }) => {
+    if (!domain || !_tiOwnedByTarget([domain], target)) return;
+    const name = _tiNormName(t && t.name);
+    if (!name || have.has(name)) return;
+    have.add(name);
+    shipped.push(_tiOverlayProduct(_tiPerimFromRecon(t, plat, domain), data));
+  });
+  shipped.sort((a, b) =>
+    ((b.exploit_available ? 1 : 0) - (a.exploit_available ? 1 : 0))
+    || ((Number(b.cve_count) || 0) - (Number(a.cve_count) || 0))
+    || ((b.is_high_value ? 1 : 0) - (a.is_high_value ? 1 : 0))
+    || String(a.name || '').localeCompare(String(b.name || '')));
+  return shipped;
+}
+
+function _tiCloudForTarget(data, target) {
+  const kept = (data.cloud_exposure || []).filter(r =>
+    _tiKeep(_tiCollectHosts(r), target, { noUnattributed: true }));
+  const seen = new Set(kept.map(r => String(r.endpoint || r.asset || r.url || '').toLowerCase()).filter(Boolean));
+  const recs = (typeof _drCampaignRecons === 'function') ? _drCampaignRecons() : [];
+  recs.forEach(rec => {
+    const domain = (rec && rec.domain) || '';
+    if (!domain || !_tiOwnedByTarget([domain], target)) return;
+    _tiList(rec.open_buckets).forEach(b => {
+      if (!b) return;
+      const key = String(b.endpoint || b.bucket || b.url || '').toLowerCase();
+      if (key && seen.has(key)) return;
+      if (key) seen.add(key);
+      kept.push({
+        asset: b.bucket || b.endpoint || b.url || domain,
+        endpoint: b.endpoint || '',
+        provider: b.provider || '',
+        service: b.service || '',
+        url: b.url || '',
+        exposure_score: b.exposure_score || 0,
+        object_count: b.object_count || 0,
+        categories: b.sensitive_categories || b.categories || [],
+        attack_bonus: b.attack_bonus || b.cloud_attack_bonus || 0,
+        attack_basis: b.attack_basis || b.cloud_attack_basis || '',
+        domain: domain,
+      });
+    });
+  });
+  return kept;
+}
+
+function _tiApplyTarget(data) {
+  const target = _tiSelectedTarget();
+  if (!target || !data) return data;
+  const dossiers = data.device_dossier_map || {};
+  const keepHost = (hn) => _tiKeep(_tiDeviceHosts(hn, dossiers), target);
+
+  // os_device_map is capped. When every device still in it belongs to this
+  // target — the usual primary view — keep the payload's own counts, which
+  // were computed before the cap. Rebuilding them from the cap would shrink
+  // the estate the moment the operator picked the primary organization.
+  const mappedHosts = [];
+  Object.keys(data.os_device_map || {}).forEach(osName => {
+    (data.os_device_map[osName] || []).forEach(d => { if (d && d.hostname) mappedHosts.push(d.hostname); });
+  });
+  const droppedDevice = mappedHosts.some(hn => !keepHost(hn));
+  let osDeviceMap, osInventory, deviceDossierMap, totalDevices, eol;
+  if (target.primary && !droppedDevice) {
+    osDeviceMap = data.os_device_map || {};
+    osInventory = data.os_inventory || [];
+    deviceDossierMap = dossiers;
+    totalDevices = data.total_devices || 0;
+    eol = data.eol_device_count || 0;
+  } else {
+    osDeviceMap = {};
+    Object.keys(data.os_device_map || {}).forEach(osName => {
+      const rows = (data.os_device_map[osName] || []).filter(d => d && keepHost(d.hostname));
+      if (rows.length) osDeviceMap[osName] = rows;
+    });
+    const osByName = {};
+    (data.os_inventory || []).forEach(o => { if (o && o.os) osByName[o.os] = o; });
+    osInventory = Object.keys(osDeviceMap).map(osName => {
+      const src = osByName[osName] || {};
+      return { ...src, os: osName, count: osDeviceMap[osName].length };
+    }).sort((a, b) => (b.count || 0) - (a.count || 0));
+    deviceDossierMap = {};
+    Object.keys(dossiers).forEach(hn => { if (keepHost(hn)) deviceDossierMap[hn] = dossiers[hn]; });
+    totalDevices = 0;
+    Object.keys(osDeviceMap).forEach(k => { totalDevices += osDeviceMap[k].length; });
+    eol = 0;
+    if (Object.keys(dossiers).length) {
+      Object.keys(deviceDossierMap).forEach(hn => { if (deviceDossierMap[hn] && deviceDossierMap[hn].is_eol) eol++; });
+    } else {
+      osInventory.forEach(o => { if (o.eol || o.is_eol) eol += o.count || 0; });
+    }
+  }
+
+  const profileList = data.user_tech_profiles || [];
+  const profiles = profileList.filter(p => {
+    const pd = (p && p.primary_device) || {};
+    return _tiKeep(_tiCollectHosts(p).concat(_tiDeviceHosts(pd.hostname, dossiers)), target);
+  });
+  const droppedProfiles = profileList.filter(p => profiles.indexOf(p) === -1);
+  const keepUsers = new Set(profiles.map(p => p && p.user).filter(Boolean));
+  let techUserMap = data.tech_user_map || {};
+  if (!(target.primary && !droppedProfiles.length && !droppedDevice)) {
+    techUserMap = {};
+    Object.keys(data.tech_user_map || {}).forEach(tech => {
+      const rows = (data.tech_user_map[tech] || []).filter(e =>
+        e && (keepUsers.has(e.user) || (e.hostname && keepHost(e.hostname))));
+      if (rows.length) techUserMap[tech] = rows;
+    });
+  }
+  // The catalog counts every user. The profile list is the first 50. On the
+  // primary, subtract the profiles that moved to another org and leave the
+  // rest of the count alone. Another org only shows the software those
+  // profiles actually carry.
+  let catalog;
+  if (target.primary && !droppedProfiles.length) catalog = data.tech_catalog || {};
+  else if (target.primary) {
+    catalog = { ...(data.tech_catalog || {}) };
+    droppedProfiles.forEach(p => (p.tech_stack || []).forEach(tech => {
+      if (catalog[tech] == null) return;
+      catalog[tech] -= 1;
+      if (catalog[tech] <= 0) delete catalog[tech];
+    }));
+  } else {
+    catalog = {};
+    profiles.forEach(p => (p.tech_stack || []).forEach(tech => { catalog[tech] = (catalog[tech] || 0) + 1; }));
+  }
+
+  const vulnerable = (data.vulnerable_tech || []).filter(v => {
+    const external = !!(v && (v.kind === 'service' || v.platform_basis));
+    return _tiKeep(_tiCollectHosts(v), target, { noUnattributed: external });
+  });
+  const perim = _tiPerimeterForTarget(data, target);
+  const cloud = _tiCloudForTarget(data, target);
+  const staleSrc = data.stale_devices || [];
+  const stale = staleSrc.filter(s => s && keepHost(s.hostname));
+  const legacy = (data.legacy_systems || []).filter(s => s && keepHost(s.hostname));
+  const profilesSame = profiles.length === profileList.length;
+  const perimSrc = data.perimeter_tech || [];
+  const perimSame = perim.length === perimSrc.length && perim.every((row, i) => row === perimSrc[i]);
+  const cloudSrc = data.cloud_exposure || [];
+  const cloudSame = cloud.length === cloudSrc.length && cloud.every((row, i) => row === cloudSrc[i]);
+
+  return {
+    ...data,
+    os_inventory: osInventory,
+    os_device_map: osDeviceMap,
+    device_dossier_map: deviceDossierMap,
+    user_tech_profiles: profiles,
+    tech_user_map: techUserMap,
+    tech_catalog: catalog,
+    vulnerable_tech: vulnerable,
+    perimeter_tech: perim,
+    perimeter_tech_total: perimSame ? data.perimeter_tech_total : perim.length,
+    cloud_exposure: cloud,
+    cloud_exposure_total: cloudSame ? data.cloud_exposure_total : cloud.length,
+    stale_devices: stale,
+    // The payload totals count the whole sketch, and the arrays are capped.
+    // Only the primary inherits a total the capped list did not shrink —
+    // that remainder was not tagged with another organization. Another target
+    // shows the rows that belong to it, not the campaign number.
+    stale_device_count: (target.primary && stale.length === staleSrc.length)
+      ? (data.stale_device_count || stale.length)
+      : stale.length,
+    legacy_systems: legacy,
+    total_devices: totalDevices,
+    total_individuals: (target.primary && profilesSame)
+      ? (data.total_individuals || profiles.length)
+      : profiles.length,
+    eol_device_count: eol,
+    hv_user_count: (target.primary && profilesSame)
+      ? (data.hv_user_count || 0)
+      : profiles.filter(p => p && p.hv_tech && p.hv_tech.length).length,
+    _ti_target: target.label,
+  };
+}
+
 function renderTechIntel(data) {
+  _tiDataFull = data;
+  _renderTiTargetPicks();
+  data = _tiApplyTarget(data);
   _tiData = data;
   _ovfClear('ti');
   const osInv    = data.os_inventory    || [];
@@ -24910,8 +25721,12 @@ function renderTechIntel(data) {
             ? ` Only ${data.activity_coverage_pct}% of devices have freshness data — hosts without it are still shown.` : '');
     } else if (data.activity_filter_reason === 'no_timestamp_data') {
       fnote.style.color = 'var(--accent)';
-      fnote.innerHTML = `Freshness data unavailable — showing all ${data.total_devices_all || total} devices. `
+      const shown = data._ti_target ? total : (data.total_devices_all || total);
+      fnote.innerHTML = `Freshness data unavailable — showing all ${shown} devices. `
         + `Run <code>scripts/backfill_device_activity.py</code> to populate last-logon timestamps from the SharpHound zip, or re-ingest it.`;
+    } else if (data._ti_target) {
+      fnote.style.color = 'var(--dim)';
+      fnote.textContent = '';
     } else {
       fnote.style.color = 'var(--dim)';
       fnote.textContent = data.total_devices_all
@@ -24938,7 +25753,7 @@ function renderTechIntel(data) {
       <div class="ti-os-count">${o.count}</div>
       <div class="ti-os-sub">${eolTxt}</div>
     </div>`;
-  }).join('') || '<div class="obar">No device OS data found — ingest SharpHound data first.</div>';
+  }).join('') || '<div class="obar">' + _tiScopedEmpty('No device OS data found — ingest SharpHound data first.') + '</div>';
   document.querySelectorAll('.ti-os-card[data-os]').forEach(el =>
     el.addEventListener('click', () => tiShowOS(el.dataset.os))
   );
@@ -24975,7 +25790,7 @@ function renderTechIntel(data) {
     </div>`;
   }
   document.getElementById('ti-catalog').innerHTML = catHtml ||
-    '<div class="obar">No software data — paste <strong>tasklist</strong> / <strong>ps</strong> output on the Ingest tab with a Context line saying what it is, or ingest C2 session data with process lists.</div>';
+    '<div class="obar">' + _tiScopedEmpty('No software data — paste <strong>tasklist</strong> / <strong>ps</strong> output on the Ingest tab with a Context line saying what it is, or ingest C2 session data with process lists.') + '</div>';
   document.querySelectorAll('.ti-tech-pill[data-tech]').forEach(el =>
     el.addEventListener('click', () => tiShowTech(el.dataset.tech))
   );
@@ -25384,7 +26199,7 @@ function renderTechIntel(data) {
       <td class="ti-os-cell" style="font-size:9px;white-space:nowrap;">${esc(os)}${rBadge}</td>
       <td><div class="ti-tech-tags">${hvTags}${stdTags}${moreTags}</div>${mitreTags ? `<div style="margin-top:4px;">${mitreTags}</div>` : ''}${riskBadge ? `<div style="margin-top:4px;">${riskBadge}</div>` : ''}</td>
     </tr>`;
-  }).join('') || `<tr><td colspan="5" style="color:var(--dim);padding:12px 10px;">No user tech profiles found.</td></tr>`;
+  }).join('') || `<tr><td colspan="5" style="color:var(--dim);padding:12px 10px;">${_tiScopedEmpty('No user tech profiles found.')}</td></tr>`;
 }
 
 /* ── Tech Intel drilldown ─────────────────────────────────────────── */

@@ -470,8 +470,11 @@ RETURN sp.nodeLabel, sp.nodeProperties.socid_uid, sp.nodeProperties.display_name
        sp.nodeProperties.region LIMIT 25;
 ```
 
-The Daily Sweep schedule trigger has no request body and so no campaign selection;
-it falls back to `SOCIAL_DEFAULT_REGIONS` (empty = global only).
+A run needs the campaign sketch on the request. The dashboard stamps `sketch_id`,
+and a body with none is skipped (`reason: no campaign sketch`). There is no daily
+schedule. When the caller names a sketch and sends no `social_regions` list, regions
+fall back to `SOCIAL_DEFAULT_REGIONS` (empty = global only). The backlog stays
+bounded by `SOCIAL_MAX_PER_RUN` (25) and the `social_enriched` flag.
 
 **Egress.** The regional sweeps probe VK / Odnoklassniki / Yandex / Weibo, and the
 extraction stage opens those profile pages directly. WF03 therefore honours the
@@ -730,6 +733,8 @@ So the operator's identifiers are now the input, and a match is now a decision:
   Company Email field — it runs workflow 13 (Domain Recon) against that
   organization's domains (up to five per click) and seeds the org-identity
   fields with that card's name and email rather than the primary target's.
+  Live Analysis can run the same enrich for the organization in focus, or for
+  every configured domain.
   **Send URLs to Active** still queues a Site Clone from the card. The primary
   target above is always the first organization; the additional ones are sent
   alongside the legacy single-org fields, so SPOTTER and the Analysis LLM can
@@ -1388,12 +1393,12 @@ node    scripts/smoke_frontend_organization.js
 ## Domain Breach Credentials (Flare.io)
 
 > **Two different Flare passes, and only one of them is capped.** Workflow 13 sweeps a whole
-> *domain* in one paged request. Workflow 9 searches *per individual*, one request each — so
-> its unattended daily sweep is bounded by `FLARE_MAX_PER_RUN` (default 250), which searches
-> never-searched people first and then least-recently-searched, walking the population across
-> days. A targeted run from a dossier is exempt: the caller named who it wants. Set it to `0`
-> to disable the cap, and size it against the campaign — a large AD can hold tens of
-> thousands of individuals.
+> *domain* in one paged request. Workflow 9 searches *per individual*, one request each.
+> A campaign sweep is bounded by `FLARE_MAX_PER_RUN` (default 250), which searches
+> never-searched people first and then least-recently-searched. A request with no
+> `sketch_id` is skipped. There is no daily schedule. A targeted run from a dossier is
+> exempt: the caller named who it wants. Set the cap to `0` to disable it, and size it
+> against the campaign — a large AD can hold tens of thousands of individuals.
 
 Workflow 13's Flare pass searches every leaked credential for the target domain
 (`POST /astp/v2/credentials/_search`, `{"type":"domain","fqdn":…}`) and **pages
@@ -2094,16 +2099,16 @@ below is an inventory of the workflow files, not a manual import procedure:
 |---|---|
 | `01-cobalt-strike-ingestor.json` | Polls CS Team Server every 5 min. Ships **active**, and no-ops immediately on an unset or placeholder `CS_API_URL` / `CS_API_TOKEN` — deactivate it if you would rather not see the failed poll every 5 minutes |
 | `02-sharphound-ingestor.json` | Watches drop dir for SharpHound ZIPs every 2 min. Each archive is ingested **once** — fingerprinted by name+size+mtime against a ledger in `(:SpotterMeta {key:'sharphound_ingested'})`. `touch` a file to force a re-ingest. Scheduled runs carry no campaign, so they land in `FLOWSINT_SKETCH_ID` |
-| `03-enrichment-orchestrator.json` | Gravatar / Maigret / LinkedIn / breach enrichment. Daily sweep at **03:15 UTC**, bounded by `SOCIAL_MAX_PER_RUN` (25) and incremental via the `social_enriched` flag, so repeated fires walk the backlog |
+| `03-enrichment-orchestrator.json` | Gravatar / Maigret / LinkedIn / breach enrichment. Webhook only: a request with no `sketch_id` is skipped. Bounded by `SOCIAL_MAX_PER_RUN` (25) and incremental via the `social_enriched` flag |
 | `04-attack-path-analyzer.json` | Scores AD attack paths, writes high-value marks to dossiers |
 | `05-dossier-exporter.json` | Exports operator dossiers (JSON / Markdown) |
 | `06-manual-upload-handler.json` | Upload endpoint for Open WebUI + curl. Sniffs the bytes and routes to a per-format parser (SharpHound ZIP, **PingCastle `ad_hc_*.xml`/`.json`**, nmap, Amass, Nessus, **EyeWitness ZIP**, ScoutSuite, CSV, Cobalt, JSON, plain text) |
 | `07-clear-graph.json` | Wipes the active Sketch (use with caution) |
 | `08-llm-query-gateway.json` | Proxies LLM graph queries (search / dossier / attack paths / Cypher / schema) |
-| `09-flare-ingestor.json` | Ingests Flare.io breach / credential data. Daily sweep at **02:30 UTC**, bounded by `FLARE_MAX_PER_RUN` (250) — one Flare search is issued per individual, so an uncapped sweep scales with AD size. Targeted runs from a dossier ignore the cap |
-| `10-security-llm-analysis.json` | Runs LLM attack-path analysis on graph entities |
+| `09-flare-ingestor.json` | Ingests Flare.io breach / credential data for the sketch on the request. A body with no `sketch_id` is skipped. Bounded by `FLARE_MAX_PER_RUN` (250) — one Flare search per individual. Targeted runs from a dossier ignore the cap |
+| `10-security-llm-analysis.json` | Builds three cited avenues (identity, exposed technology, mission) for the whole campaign or one organization, then asks the analysis LLM for the alignment and the summary |
 | `11-credential-scanner.json` | Titus credential scanner sidecar trigger |
-| `12-tech-inventory.json` | Builds technology inventory (OS, software, user tech profiles) |
+| `12-tech-inventory.json` | Builds technology inventory (OS, software, user tech profiles) and stamps `domain` on vulnerable, perimeter, and cloud rows |
 | `13-domain-recon.json` | Runs domain-level recon aggregation + FOFA/Shodan/Censys/BinaryEdge |
 | `14-tech-context-indexer.json` | Weekly CVE/MITRE context index |
 | `15-photo-verification.json` | Image verification webhook |
@@ -2358,11 +2363,11 @@ Each SPOTTER campaign should provision its own Flowsint sketch via the **Create 
 
 WF19 and WF20 are the deliberate exceptions: they **refuse** the `FLOWSINT_SKETCH_ID` fallback and reject a request with an empty `sketch_id`. A campaign transfer that silently defaulted would export the wrong graph, or write an imported one into a live engagement.
 
-A schedule trigger carries no request body, so it has no `sketch_id` to send. Three sweeps now resolve one themselves through `fc.resolve_campaign_sketch()` — **WF04** (attack paths, fixed 2026-08-28) and **WF03**/**WF09** (social enrichment and Flare, fixed 2026-09-06) — which returns the most recently created campaign that owns a sketch, mirroring the frontend's own auto-adopt rule. `FLOWSINT_SKETCH_ID` remains only their last-resort fallback.
+A schedule trigger carries no request body, so it has no `sketch_id` to send. **WF04** (attack paths, every 6 hours) still resolves one through `fc.resolve_campaign_sketch()`, which returns the most recently created campaign that owns a sketch, and falls back to `FLOWSINT_SKETCH_ID`. **WF03** and **WF09** no longer have a schedule. A social or Flare request with no `sketch_id` is skipped, so an empty POST cannot enrich the newest campaign.
 
 **WF02's drop-dir watch still cannot be campaign-scoped** and writes to `FLOWSINT_SKETCH_ID`. Keep it pointed at a throwaway sketch — if it points at a real engagement, an unattended sweep writes straight into it. To get a drop-dir capture into an actual campaign, ingest it through the Ingest tab instead, which stamps the active campaign's `sketch_id` on the request.
 
-> Resolution picks the **newest** campaign, not an "active" one — there is deliberately no server-side notion of active, because operators may each be viewing a different campaign. Creating a new campaign therefore silently redirects every scheduled sweep to it. That is usually what you want, and it is worth knowing before you wonder why last month's engagement stopped being enriched.
+> Resolution picks the **newest** campaign, not an "active" one — there is deliberately no server-side notion of active, because operators may each be viewing a different campaign. Creating a new campaign therefore redirects WF04's scheduled attack-path sweep, and the C2 pollers that resolve a sketch the same way. Social enrichment and per-person Flare ingest do not: they run only for the sketch the request names.
 
 ### Exporting and importing a campaign
 
@@ -2493,8 +2498,12 @@ python3 scripts/smoke_tuoni.py             # Tuoni normalizer (offline fixtures)
 python3 scripts/smoke_workflow31.py        # Tuoni ingest node code (offline fixtures)
 python3 scripts/smoke_notify_agents.py     # WF24's C2 liveness source (offline fixtures)
 python3 scripts/smoke_super_enrich.py      # WF27 identity pivot
+python3 scripts/smoke_wf10_scope.py        # WF10 keeps one organization, or the whole campaign
+python3 scripts/smoke_wf10_redact.py       # WF10 email-label redaction
 
 # Libraries and sidecars
+python3 scripts/smoke_spotter_proxy.py     # remote DNS coercion and the kill-switch egress guard
+python3 scripts/smoke_site_clone.py        # Site Clone options, DNS, and the kill switch
 python3 scripts/smoke_tech_context.py      # CVE/MITRE/RAG engine
 python3 scripts/smoke_poc_client.py        # PoC-in-GitHub client
 python3 scripts/smoke_spotter_cache.py     # cache permission repair (the gid-1000 trap)
@@ -2517,6 +2526,8 @@ node scripts/smoke_frontend_infra_opsec.js     # Infrastructure tab, every sidec
 node scripts/smoke_frontend_oos.js             # out-of-scope marks
 node scripts/smoke_frontend_tunnel_token.js    # tunnel control-plane token handling
 node scripts/smoke_frontend_recon_cache.js     # recon cache under a full localStorage: degrade, disclose, reclaim
+node scripts/smoke_frontend_analysis_scope.js  # Domain Recon and Security Analysis organization scope
+node scripts/smoke_frontend_techintel_targets.js # Tech Intel target chips
 ```
 
 ### Test scope
@@ -2590,16 +2601,16 @@ SPOTTER/
 ├── n8n-workflows/
 │   ├── 01-cobalt-strike-ingestor.json     # OBSERVE: poll CS beacons (5 min)
 │   ├── 02-sharphound-ingestor.json        # OBSERVE: watch drop dir for SharpHound ZIPs
-│   ├── 03-enrichment-orchestrator.json    # ORIENT: Gravatar, Maigret, LinkedIn, breach lookup
+│   ├── 03-enrichment-orchestrator.json    # ORIENT: Gravatar, Maigret, LinkedIn; sketch required, no schedule
 │   ├── 04-attack-path-analyzer.json       # DECIDE: score paths, mark high-value on dossiers
 │   ├── 05-dossier-exporter.json           # ACT: export Individual dossiers
 │   ├── 06-manual-upload-handler.json      # Upload webhook (multipart / JSON / base64)
 │   ├── 07-clear-graph.json                # Wipe active Sketch (admin / re-run)
 │   ├── 08-llm-query-gateway.json          # LLM proxy for Open WebUI tool calls
-│   ├── 09-flare-ingestor.json             # Flare.io breach + credential ingest
-│   ├── 10-security-llm-analysis.json      # LLM attack-path analysis
+│   ├── 09-flare-ingestor.json             # Flare.io breach + credential ingest; sketch required, no schedule
+│   ├── 10-security-llm-analysis.json      # Three cited avenues, then LLM alignment and summary
 │   ├── 11-credential-scanner.json         # Titus sidecar credential scan trigger
-│   ├── 12-tech-inventory.json             # Technology inventory (OS, software, profiles)
+│   ├── 12-tech-inventory.json             # Technology inventory; stamps domain for the Tech Intel switcher
 │   ├── 13-domain-recon.json               # Domain recon + FOFA/Shodan/Censys/BinaryEdge + open cloud buckets
 │   ├── 14-tech-context-indexer.json       # Weekly CVE/MITRE context index
 │   ├── 15-photo-verification.json         # Image verification webhook
@@ -2693,22 +2704,27 @@ The SPOTTER frontend at https://spotter.localhost:5443 is organized into operato
 | Tab | Purpose |
 |---|---|
 | **Objectives** | Campaign goals, scope, and RoE reminders, plus the primary target and any **Additional Target Organizations** (name, domains, emails, URLs, technologies, notes). **ENRICH DOMAIN** on the company email and on each additional org card runs Domain Recon (WF13) for that organization's domains; **Send URLs to Active** queues a Site Clone |
-| **Infrastructure** | Egress identity, proxy profile (HTTP / SOCKS5 / **TOR**), managed SSH tunnel, and OPSEC presets for User-Agent and DNS resolvers (Western plus RU/CN options) |
+| **Infrastructure** | Egress identity, proxy profile (HTTP / SOCKS5 / **TOR**), managed SSH tunnel, OPSEC presets for User-Agent and DNS resolvers (Western plus RU/CN options), and a kill switch that refuses external calls unless the saved proxy is up |
 | **Ingest** | Drag-and-drop upload for SharpHound, PingCastle, nmap, CSV, images, and plain text |
 | **Dossier** | Search and export Individual dossiers |
 | **Targets** | Prioritized targets across **all** recon, in two views — **People** (individuals, ranked on a blended AD + OSINT score) and **Assets** (AD computers, scanned IPs, subdomains, websites, cloud storage, and services, each tagged with a Type); roster and bulk dossier export. Websites, domains and subdomains can be sent to **Active → Site Clone**. |
 | **Active** | Activities that contact the target directly. **Site Clone** downloads a site with HTTrack (depth, timeouts, size caps, robots, asset toggles, OPSEC User-Agent/proxy/DNS — fail-closed so lookups do not use Docker DNS), optionally deobfuscates JavaScript with webcrack (and cloned sourcemaps), and mines the offline tree for emails, people, forms, JS endpoints, secret-shaped strings, comments, sourcemaps, EXIF, and text OCR'd from cloned images (and image-based PDFs). Findings are written to the campaign sketch (WF32) and the offline tree is indexed for the Prompt tab's *Ask the Company Website* tool. Live Domain Recon crawling stays removed. |
 | **Prompt** | Chat with the campaign's full intelligence picture; export the transcript |
-| **Live Analysis** | Three sections: **Domain Recon** (WF13 — DNS/WHOIS/CT, subdomains, Shodan + Censys, FOFA + BinaryEdge, Flare, social, cloud buckets; one cached record per domain, with a switcher when a campaign has enriched more than one organization), **Credential & Breach Exposure** (every Flare surface, joined), and **Security Analysis** (WF10 attack-path narratives, filed by triage status) |
+| **Live Analysis** | Three sections: **Domain Recon** (WF13 — DNS/WHOIS/CT, subdomains, Shodan + Censys, FOFA + BinaryEdge, Flare, social, cloud buckets; one cached record per domain, with a switcher when a campaign has more than one domain; the menu enriches the focused domain, its organization, or every configured domain), **Credential & Breach Exposure** (every Flare surface, joined), and **Security Analysis** (WF10: three cited avenues — identity, exposed technology, and the mission — for the whole campaign or one organization; a slot with nothing to cite is a gap) |
 | **Agents** | Live C2 sessions from every framework in one roster — Cobalt Strike **beacons**, Brute Ratel **badgers**, Adaptix **agents** and Tuoni **agents**, filterable, sortable, with per-agent host, user, listener and process detail. Backed by WF23; live-vs-stale derives from `last_checkin` |
 | **Web** | Every `Website` node EyeWitness captured, with its screenshot — filterable *All / Screenshots / High-value / Default creds*. Backed by WF26 |
-| **Tech Intel** | OS inventory, technology stacks, CVE context, and risk tiers |
+| **Tech Intel** | OS inventory, technology stacks, CVE context, and risk tiers. With more than one organization, chips under the header show All or one target; endpoint rows with no internet domain stay on the primary |
 
 ### Ingest tab — upload limits
 
 A file of 32 MB or less is still one JSON POST to `/webhook/upload`. A larger file is
 chunked, 16 MB at a time, to `ingest-staging/`, and the webhook carries a staged id
-rather than the bytes. `ingest-staging/` is engagement data, it is gitignored, and it
+rather than the bytes. WF06's Detect Format node imports `ingest_staging`, so that
+module has to be listed in `N8N_RUNNERS_EXTERNAL_ALLOW`
+(`deployment/n8n-task-runners.json` and the runners service in
+`deployment/docker-compose.n8n.yml`). A missing entry is a security violation before
+the node runs, and the upload webhook then returns an empty HTTP 200.
+`ingest-staging/` is engagement data, it is gitignored, and it
 is **not** the SharpHound drop folder (`sharphound-drops/`, watched by workflow 02).
 
 | Limit | Env | Default | What the operator sees |
@@ -2842,14 +2858,18 @@ at all.
 One tab, three sections that share a panel and not much else. None of them is a tab of its
 own, which is where cross-references that go looking for a "Domain Recon tab" come from.
 
-**Domain Recon** drives workflow 13 against the campaign's company-email domain — the one set
-in **Objectives → Company Email Address**. With no domain configured the panel says so and the
+**Domain Recon** drives workflow 13 against one domain at a time. The chips under the header
+pick which domain is on screen; with no focus, that is the company-email domain from
+**Objectives → Company Email Address**. With no domain configured the panel says so and the
 run button does nothing, deliberately: WF13 with an empty domain returns clean zeros, which
-reads as "the target has no external surface". `DOMAIN RECON ▾` picks which sources run:
+reads as "the target has no external surface". `DOMAIN RECON ▾` picks which sources run for
+the focused domain, or starts a run for one organization or every configured domain:
 
 | Choice | What it runs |
 |---|---|
-| *Enrich All* | Everything below in one pass, plus DNS / WHOIS / CT-certificate / subdomain enumeration and the ip.thc.org passive-DNS, rDNS and CNAME lookups |
+| *Enrich All* | Everything below in one pass, plus DNS / WHOIS / CT-certificate / subdomain enumeration and the ip.thc.org passive-DNS, rDNS and CNAME lookups, for the focused domain |
+| *Enrich this organization* | Every source, for each domain on the organization that owns the focused domain. One domain is a single run. A focused domain that is not on an organization card runs as that one domain |
+| *Enrich every domain* | Every source, for each configured domain, one domain at a time. The first 12 start; the rest are named in a toast and left for their domain chip |
 | *Enrich Shodan.io* | Shodan InternetDB (keyless) or the full API with `SHODAN_API_KEY` — services, **CPEs** and scanner-reported CVEs. `CENSYS_API_ID` / `CENSYS_API_SECRET` (optional, free tier) enrich the same card with additional host/service discovery from Censys API v2. This is the strongest CVE match basis WF14 can get; everything else falls back to NVD phrase matching |
 | *Enrich FOFA.io* | FOFA asset search (`FOFA_API_KEY`) — external hosts, ports, server banners, protocols and geo, plus subdomains. `BINARYEDGE_API_KEY` (optional, free tier) enriches the same card with additional port/service data from BinaryEdge API v2. Without a FOFA key, WF13 HTTP-probes discovered subdomains as a fallback. The card always renders: when it is empty it says whether FOFA errored, ran clean, or was never run |
 | *Enrich Flare.io* | The domain-wide breach/credential sweep — renders in **Credential & Breach Exposure** below, not here |
@@ -2968,12 +2988,9 @@ same note covers a locally compacted cache, because to the operator both are the
 a specific exposed admin is simply absent, with nothing on screen to explain why.
 
 The section is bound to the newest recon record and one analysis run, and it **names both in
-its header**. It is deliberately independent of the status filter below it — exposure is graph
-truth, the filter is finding triage — so filtering to *Closed* can empty the analysis list while
-this section stays populated. Without the header line that reads as a bug. When more than one
-analysis exists a picker appears; each analysis card keeps its own exposure **counts** and a
-link here, because those counts are a per-run finding someone reading a three-week-old archived
-card still needs.
+its header**. When more than one analysis exists a picker appears; each analysis card keeps its
+own exposure **counts** and a link here, because those counts are a per-run finding someone
+reading an older card still needs.
 
 **Cleartext.** Expanded rows show credential values, so — unlike the first version of this
 section — the identity table *can* carry them. What the merge did not add is a new **source**,
@@ -2983,10 +3000,24 @@ a new **persistence** path, or a new **export** path. Records are masked and bou
 export only, and never writes it back to `s.domainRecon`. WF10 ships no credential values at
 all, so nothing cleartext ever reaches `s.analyses`.
 
-**Security Analysis** runs workflow 10 — the analysis LLM over the campaign's whole intelligence
-picture, steered by the **Objectives** mission statement. The panel warns when there isn't one,
-because WF10 with no mission ranks generically and the output still looks like a finished
-analysis.
+**Security Analysis** runs workflow 10 over the campaign sketch, steered by the **Objectives**
+mission statement. The panel warns when there isn't one, because a run with no mission still
+looks finished. When the campaign has more than one organization, the control beside
+`Run Analysis` offers **All organizations** or one organization. All organizations sends no
+`focus_domains`. One organization keeps people and computers that belong to that
+organization's domains, leaves computers with no internet domain on the primary
+organization, and drops external assets that name no domain. An organization with no domain
+does not start a run.
+
+The card's three avenues are built from the sketch before the model is called: an identity
+avenue, an exposed-technology avenue, and a mission avenue. Each one cites a stored person,
+host, technology, or vulnerability, and says whether that fact is confirmed, potential, or
+missing. A slot with nothing to cite is a **gap** and names the next action as review, enrich,
+or validate. The model writes only the objective alignment and the summary. A `scenarios`
+array in its reply is ignored, so a catalogue essay cannot replace the citations. The card
+prints the avenue, the chain, the next action, the mission line, and the sketch id. A gap has
+no difficulty tag. A label that is itself an email address is removed. The local part of an
+address inside a longer sentence is kept.
 
 `Run Analysis` ships the Targets tab's operator marks with the request — `compromised`,
 `of_interest` and `out_of_scope`, people and devices in separate namespaces — because those marks
@@ -2994,15 +3025,12 @@ live only in this browser's `localStorage` and WF10 cannot weigh what it is not 
 Out-of-scope entities are **dropped** from scoring, scenarios and the breach/credential rollups,
 not merely deprioritised.
 
-Each run is filed as one record in `s.analyses[]`, and the filter row is that record's status:
-**All / Under Review / Complete / Archived / Closed**. Status is an operator triage marker, not
-something WF10 sets — a run lands as *Under Review* and stays there until someone moves it.
-Records carry their own target, breach, credential and attack-surface lists, so a long campaign
-can reach the browser's storage quota; `saveAnalyses()` sheds the oldest records until the write
-fits and says what it dropped, rather than letting a `setItem` throw discard a run that just cost
-minutes of LLM time. When the model returns malformed JSON the tab recovers what it can from
-`raw_response`, files the record as *Under Review*, and says so — a partial recovery is never
-presented as a clean run.
+Each run is filed as one record in `s.analyses[]` and listed with the other runs for that
+campaign. Records carry their own target, breach, credential and attack-surface lists, so a long
+campaign can reach the browser's storage quota; `saveAnalyses()` sheds the oldest records until
+the write fits and says what it dropped, rather than letting a `setItem` throw discard a run that
+just cost minutes of LLM time. When the model returns malformed JSON the tab recovers what it can
+from `raw_response` and says so — a partial recovery is never presented as a clean run.
 
 Analyses are per browser, like dossier annotations: a shared campaign shows the shared *graph*,
 not the owner's analyses. They do travel inside a campaign export bundle.
@@ -3142,6 +3170,17 @@ network and nobody asked for it yet.
 > error per URL (`errors[]`) rather than a blank bar — a proxy that is down must never look like a clean
 > direct answer.
 
+**Kill switch.** The control under the egress strip is a host setting stored for this browser, across
+campaigns, and it takes effect when toggled. While it is on, the dashboard will not start domain recon,
+social or super enrichment, tech enrichment, Flare ingest, Russian corporate intel, a site clone, or an
+egress check unless the saved proxy is up. Established means managed Tor is bootstrapped, the managed
+SSH tunnel is running, or an external proxy endpoint is filled in. `127.0.0.1` and `localhost` do not
+count. The workflows then refuse an external request that would leave without that proxy, including a
+Shodan or FOFA Bypass Proxy direct hop. Maigret and LinkedIn answer HTTP 409 when the flag is set and
+no proxy URL was sent. Site Clone also requires Respect OPSEC, so a proxied clone with that toggle off
+is refused. The egress check reports an error when the proxy is not accepting connections, and it does
+not call an IP service. Internal calls (the graph, n8n, and the sidecars) still run.
+
 None of these JSON shapes is a published contract, so the sidecar tries `EGRESS_IP_URLS` in order and
 accepts JSON, bare text, or an HTML page, taking the first **public** address (RFC1918 answers are
 rejected). Order is what keeps the country populated: the first three defaults
@@ -3238,7 +3277,7 @@ browser, so those tools execute client-side against the same stores the other ta
 | `get_osint_recon` | Domain recon: DNS, WHOIS, subdomains, CT certs, Shodan (+ Censys), FOFA (+ BinaryEdge), Flare breaches, LinkedIn, external assets | WF13 cache |
 | `get_tech_intel` | OS inventory + EOL risk, technology catalog, per-user tech profiles, CVEs | WF12 cache |
 | `get_vulnerabilities` | Nessus scan findings: severity picture, findings ranked by priority, public exploit availability, per-host risk | WF25 cache |
-| `get_analysis` | Scored human/device targets, attack scenarios, breach + credential intel, attack surface | WF10 records |
+| `get_analysis` | Scored human/device targets, the three cited avenues (or a gap), breach + credential intel, attack surface | WF10 records |
 | `list_targets` | Individual and computer dossiers plus operator annotations (compromised / of-interest / hidden) | WF05 cache |
 | `search_intel` | Keyword sweep across every local store at once | all caches |
 | `get_campaign_context` | Campaign, objectives/mission/ROE, ingest log, live data inventory | local |

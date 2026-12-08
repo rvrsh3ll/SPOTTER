@@ -1371,5 +1371,60 @@ with _client() as client:
     egress = client.post("/tunnel/egress", json={"proxy": {"type": "none"}})
 ok(egress.status_code == 403, "egress stays administrator-only", egress.status_code)
 
+section("kill switch")
+ok(app._kill_switch_block_reason({}, None) == "", "a body without the flag may look up")
+no_proxy = app._kill_switch_block_reason({"kill_switch": True}, None)
+ok(no_proxy.startswith("Kill switch is on and no proxy is established")
+   and "No lookup was attempted." in no_proxy,
+   "no proxy refuses the lookup", no_proxy)
+ok(app._kill_switch_block_reason({"kill_switch": "true"}, None) == "",
+   "a string flag does not arm the check")
+
+_listen = socket.socket()
+_listen.bind(("127.0.0.1", 0))
+_listen.listen(1)
+_open_port = _listen.getsockname()[1]
+try:
+    ok(app._proxy_socket_open(f"socks5h://127.0.0.1:{_open_port}") is True,
+       "a listening proxy port is open")
+    ok(app._kill_switch_block_reason(
+        {"kill_switch": True},
+        {"https": f"socks5h://127.0.0.1:{_open_port}"},
+    ) == "", "an open proxy may be used for the lookup")
+finally:
+    _listen.close()
+
+_closed = socket.socket()
+_closed.bind(("127.0.0.1", 0))
+_closed_port = _closed.getsockname()[1]
+_closed.close()
+ok(app._proxy_socket_open(f"socks5h://127.0.0.1:{_closed_port}") is False,
+   "a closed proxy port is not open")
+down = app._kill_switch_block_reason(
+    {"kill_switch": True},
+    {"https": f"socks5h://127.0.0.1:{_closed_port}"},
+)
+ok("not accepting connections" in down and "No lookup was attempted." in down,
+   "a closed proxy refuses the lookup", down)
+
+
+def _must_not_lookup(url, headers):
+    raise AssertionError("egress lookup ran: " + url)
+
+
+blocked, fake = run_egress(_must_not_lookup, {"kill_switch": True, "proxy": {"type": "none"}})
+ok(blocked.get("ok") is False and blocked.get("blocked") is True and blocked.get("via") == "blocked",
+   "the egress route returns a blocked result", blocked)
+ok(fake.seen == [], "the egress route does not call an IP service", fake.seen)
+ok("No lookup was attempted." in (blocked.get("error") or ""),
+   "the blocked result says no lookup was attempted", blocked.get("error"))
+
+blocked, fake = run_egress(_must_not_lookup, {
+    "kill_switch": True,
+    "proxy": {"type": "socks5", "socks_url": f"socks5://127.0.0.1:{_closed_port}"},
+})
+ok(blocked.get("blocked") is True and fake.seen == [],
+   "a closed SOCKS endpoint is refused before the lookup", blocked)
+
 print(f"\n{'FAILED' if FAILURES else 'PASSED'} — {CHECKS - FAILURES}/{CHECKS} checks")
 sys.exit(1 if FAILURES else 0)

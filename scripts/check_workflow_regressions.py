@@ -761,6 +761,10 @@ def run_checks() -> List[str]:
         # The asset alias set the browser needs to make a mark made on the analysis
         # card match the Web tab's url key and the bucket list's endpoint key.
         "'keys':       sorted(_acand)",
+        # A scoped Live Analysis run is the whole sketch unless these stay.
+        # An empty focus_domains must keep today's campaign-wide scoring.
+        "body.get('focus_domains')",
+        "def _scope_keep",
     ):
         require_contains("10", "Fetch Graph + Run Analysis LLM", n10, _needle, failures)
 
@@ -858,6 +862,17 @@ def run_checks() -> List[str]:
                      "'devices': sorted(set(_pdevices))[:10]", failures)
     require_contains("12", "Build Tech Inventory", n12_build,
                      "'devices': sorted(set(_affected_devices))[:10]", failures)
+    # Tech Intel switches organization by the domain WF13 stamped on the node.
+    # Dropping it mixes every target into one list and the tab has nothing to
+    # select on. All three payloads (vulnerable, perimeter, cloud) must carry it.
+    require_contains("12", "Build Tech Inventory", n12_build,
+                     "def _node_domain(_props):", failures)
+    require_contains("12", "Build Tech Inventory", n12_build,
+                     "'domain': _node_domain(_tprops)", failures)
+    require_contains("12", "Build Tech Inventory", n12_build,
+                     "'domain': _node_domain(_pprops)", failures)
+    require_contains("12", "Build Tech Inventory", n12_build,
+                     "'domain': _node_domain(_cprops)", failures)
 
     # Workflow 13 checks - open cloud storage discovery
     n13 = nodes["13"].get("Run Domain OSINT + Breach Correlation", "")
@@ -2345,11 +2360,13 @@ def check_campaign_proxy_guard(failures: List[str]) -> None:
     # Paths, not TARGETS: WF27 is absent from that map on purpose (its
     # top-level return is a SyntaxError until n8n wraps the node).
     expected = {
-        "13-domain-recon.json": ("install_egress_guard(req, THC_PROXIES)", "coerce_remote_dns"),
-        "09-flare-ingestor.json": ("install_guard_from_body(requests, body", "install_egress_guard(requests, proxies_dict"),
-        "03-enrichment-orchestrator.json": ("coerce_remote_dns", "_li_body['proxy_url']"),
-        "27-super-enrich.json": ("install_egress_guard(req, PROXIES)", "_li_body['proxy_url']"),
+        "13-domain-recon.json": ("install_egress_guard(req, THC_PROXIES, kill_switch=", "coerce_remote_dns"),
+        "09-flare-ingestor.json": ("install_guard_from_body(requests, body", "install_egress_guard(requests, proxies_dict", "kill_switch"),
+        "03-enrichment-orchestrator.json": ("coerce_remote_dns", "_li_body['proxy_url']", "kill_switch"),
+        "27-super-enrich.json": ("install_egress_guard(req, PROXIES, kill_switch=", "_li_body['proxy_url']", "kill_switch"),
         "14-tech-context-indexer.json": ("install_guard_from_body(_req, _sb)",),
+        "30-russian-corporate-intel.json": ("install_guard_from_body(req, body", "kill_switch"),
+        "32-site-clone.json": ('body.get("kill_switch")',),
     }
     for filename, needles in expected.items():
         try:
@@ -2467,7 +2484,14 @@ def check_task_runner_env(failures: List[str]) -> None:
     # nessus_context is imported DIRECTLY by WF25's code nodes, so unlike
     # nessus_parser (which upload_router reaches internally) its absence here is a
     # run-time death, not a theoretical one.
-    for mod in ("upload_router", "flowsint_client", "sharphound_parser", "pingcastle_parser",
+    for mod in ("upload_router",
+                # Imported directly by WF06 Detect Format. The import sits
+                # inside the staged-upload branch, but the runner scans the
+                # node statically, so a missing entry rejects every upload
+                # before line 1 and the webhook returns HTTP 200 with an
+                # empty body.
+                "ingest_staging",
+                "flowsint_client", "sharphound_parser", "pingcastle_parser",
                 "nessus_parser", "nessus_context",
                 "spotter_campaign_acl", "spotter_settings", "spotter_notify",
                 "spotter_cache", "spotter_proxy", "analysis_history", "cobalt_normalizer", "brc4_normalizer",

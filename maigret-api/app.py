@@ -203,6 +203,27 @@ def health():
     return jsonify({"status": "ok"})
 
 
+def _refuse_unproxied_kill_switch(body, proxy_url):
+    """409 when the kill switch is on and this call would leave directly.
+
+    A proxy URL that is set is still used as-is. This only closes the empty
+    proxy, which is the path that would otherwise talk to the internet from
+    this container. A missing flag stays off.
+    """
+    if not isinstance(body, dict):
+        return None
+    armed = body.get("kill_switch") is True
+    if not armed:
+        opsec = body.get("opsec")
+        armed = isinstance(opsec, dict) and opsec.get("kill_switch") is True
+    if not armed or proxy_url:
+        return None
+    return jsonify({
+        "error": "Kill switch is on and no proxy is established",
+        "blocked": True,
+    }), 409
+
+
 @app.post("/search")
 def search():
     body      = request.get_json(force=True, silent=True) or {}
@@ -218,6 +239,9 @@ def search():
     # and merge the results themselves, which keeps this endpoint stateless.
     tags      = (body.get("tags") or "").strip()
     proxy_url = _coerce_remote_dns(body.get("proxy_url") or "")
+    blocked = _refuse_unproxied_kill_switch(body, proxy_url)
+    if blocked:
+        return blocked
     # No Maigret CLI flag sets the User-Agent, so a user_agent in the body is
     # accepted and ignored here. /extract does honour it.
 
@@ -310,6 +334,9 @@ def extract():
 
     timeout    = max(3, int(body.get("timeout", 15)))
     proxy_url  = _coerce_remote_dns(body.get("proxy_url") or "")
+    blocked = _refuse_unproxied_kill_switch(body, proxy_url)
+    if blocked:
+        return blocked
     user_agent = (body.get("user_agent") or "").strip()[:256]
     cookies    = (body.get("cookies") or "").strip()
 

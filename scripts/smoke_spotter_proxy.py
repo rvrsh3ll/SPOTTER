@@ -15,9 +15,13 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import spotter_proxy  # noqa: E402
 from spotter_proxy import (  # noqa: E402
+    EgressBlocked,
     coerce_remote_dns,
     install_egress_guard,
+    install_guard_from_body,
+    kill_switch_from_body,
     proxies_dict,
     proxy_url_from_spec,
     url_needs_proxy,
@@ -92,9 +96,98 @@ def test_guard() -> None:
           "omitting proxies still forces the campaign proxy", omitted)
 
 
+def _fresh_mod():
+    class _Session:
+        def request(self, method, url, **kwargs):
+            return kwargs
+
+    class Mod:
+        pass
+
+    Mod.Session = _Session
+    return Mod
+
+
+def test_kill_switch() -> None:
+    print("\n── kill switch")
+    check(kill_switch_from_body({"kill_switch": True}) is True, "top-level true arms the switch")
+    check(kill_switch_from_body({"opsec": {"kill_switch": True}}) is True, "opsec.kill_switch arms the switch")
+    check(kill_switch_from_body({"kill_switch": "true"}) is False, "a string is not the flag")
+    check(kill_switch_from_body({}) is False, "a missing flag stays off")
+    check(kill_switch_from_body(None) is False, "a non-dict body stays off")
+
+    probed = []
+    original = spotter_proxy.proxy_is_reachable
+
+    def _probe(url, timeout=1.5):
+        probed.append(url)
+        return _probe.up
+
+    _probe.up = False
+    spotter_proxy.proxy_is_reachable = _probe
+    try:
+        off = _fresh_mod()
+        install_egress_guard(off, {"https": "socks5://proxy:1080", "http": "socks5://proxy:1080"})
+        check(probed == [], "the switch off does not probe the proxy", probed)
+        sent = off.Session().request("GET", "https://example.com/")
+        check(sent.get("proxies", {}).get("https") == "socks5h://proxy:1080",
+              "the switch off still forces the proxy", sent)
+
+        blocked = _fresh_mod()
+        install_egress_guard(blocked, {"https": "socks5://other:1080"})
+        install_egress_guard(blocked, None, kill_switch=True)
+        try:
+            blocked.Session().request("GET", "https://example.com/")
+            check(False, "no proxy with the switch on raises")
+        except EgressBlocked as exc:
+            check(str(exc) == "Kill switch is on and no proxy is established",
+                  "an empty proxy is refused", str(exc))
+        internal = blocked.Session().request("GET", "http://flowsint-api-prod:5001/health")
+        check("proxies" not in internal, "an internal URL still proceeds", internal)
+
+        down = _fresh_mod()
+        install_egress_guard(down, {"https": "socks5://down:1080", "http": "socks5://down:1080"},
+                             kill_switch=True)
+        check(probed and probed[-1] == "socks5h://down:1080",
+              "a closed proxy is probed after remote-DNS coercion", probed)
+        try:
+            down.Session().request("GET", "https://api.flare.io/tokens/generate")
+            check(False, "a closed proxy raises")
+        except EgressBlocked as exc:
+            check("not accepting connections" in str(exc), "a closed proxy is refused", str(exc))
+
+        _probe.up = True
+        up = _fresh_mod()
+        install_egress_guard(up, {"https": "socks5://edge:1080", "http": "socks5://edge:1080"},
+                             kill_switch=True)
+        forced = up.Session().request("GET", "https://example.com/")
+        check(forced.get("proxies", {}).get("https") == "socks5h://edge:1080",
+              "an open proxy is used", forced)
+        try:
+            up.Session().request("GET", "https://api.shodan.io/api-info", proxies={})
+            check(False, "the bypass dict raises while the switch is on")
+        except EgressBlocked as exc:
+            check("direct connection is refused" in str(exc),
+                  "Shodan/FOFA bypass is refused", str(exc))
+        home = up.Session().request("GET", "http://neo4j:7474/")
+        check("proxies" not in home, "the graph stays direct while the switch is on", home)
+
+        body = _fresh_mod()
+        install_guard_from_body(body, {"kill_switch": True, "proxy": {"type": "none"}})
+        try:
+            body.Session().request("GET", "https://example.com/")
+            check(False, "install_guard_from_body honours the flag")
+        except EgressBlocked as exc:
+            check("no proxy is established" in str(exc),
+                  "a body with the flag and no proxy is refused", str(exc))
+    finally:
+        spotter_proxy.proxy_is_reachable = original
+
+
 def main() -> int:
     test_coerce()
     test_guard()
+    test_kill_switch()
     if _failures:
         print(f"\n{_failures} failed")
         return 1

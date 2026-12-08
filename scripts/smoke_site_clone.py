@@ -1377,5 +1377,28 @@ finally:
     shutil.rmtree(tmp, ignore_errors=True)
 
 
+section("kill switch")
+ok(site_clone.kill_switch_block(None) == "", "an unarmed clone is not blocked")
+ok(site_clone.kill_switch_block(None, kill_switch=True)
+   == "Kill switch is on and no proxy is established",
+   "no proxy is refused", site_clone.kill_switch_block(None, kill_switch=True))
+ok(site_clone.kill_switch_block({}, opsec={"kill_switch": True})
+   == "Kill switch is on and no proxy is established",
+   "opsec.kill_switch arms the clone")
+_ks_proxy = {"type": "socks5", "socks_url": "socks5h://10.0.0.8:1080"}
+_ks_direct = site_clone.kill_switch_block(
+    _ks_proxy, {"respectOpsec": False}, kill_switch=True)
+ok("Respect OPSEC" in _ks_direct, "Respect OPSEC is required while armed", _ks_direct)
+ok(site_clone.kill_switch_block(_ks_proxy, {"respectOpsec": True}, kill_switch=True) == "",
+   "a proxied OPSEC clone may start")
+_ks_job = Path(tempfile.mkdtemp()) / "kill-switch-job"
+_ks_result = site_clone.run_clone("https://example.com/", _ks_job, kill_switch=True)
+ok(_ks_result.get("ok") is False and _ks_result.get("blocked") is True,
+   "run_clone reports the block", _ks_result)
+ok(_ks_result.get("error") == "Kill switch is on and no proxy is established",
+   "run_clone names the refusal", _ks_result.get("error"))
+ok(not _ks_job.exists(), "run_clone returns before creating the job directory")
+shutil.rmtree(_ks_job.parent, ignore_errors=True)
+
 print(("\nPASSED" if not fails else "\nFAILED") + f": {checks - fails}/{checks} checks")
 sys.exit(1 if fails else 0)

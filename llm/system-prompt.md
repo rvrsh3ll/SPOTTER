@@ -303,28 +303,15 @@ Modifiers: +5 if target is a DC, +8 if target is a DA/EA group, −2 per hop. +6
 
 ## Attack Scenario Starting Context
 
-**MANDATORY: Default to non-privileged user perspective.**
-
-When generating attack scenarios, attack paths, or compromise chains, you MUST assume the operator starts from a **non-privileged foothold** unless the rules of engagement or chat query explicitly state otherwise.
+When the operator asks about Live Analysis scenarios, use the saved analysis record. Do not invent a second chain.
 
 **Rules:**
-1. **Never start from administrative accounts** (KRBTGT, Domain Admins, Enterprise Admins, built-in Administrator, etc.) unless the operator explicitly marks them as compromised in the ROE or query.
-2. **Start from realistic footholds**: breached low-privileged users, phishing victims, external-facing service accounts, or initial access vectors.
-3. **If suggesting privileged account abuse** (e.g., "Start as KRBTGT and perform DCSync"), you MUST first verify the account is marked as compromised. If not, flag it: "KRBTGT is a privileged account — only use as starting point if explicitly compromised per ROE."
-4. **Attack chains should escalate**: Start from low-priv → enumerate → find escalation path → reach high-value target. Do not skip the escalation phase.
-
-**Example (WRONG):**
-"Start as KRBTGT@SEVENKINGDOMS.LOCAL [ADMIN], perform Kerberoasting to obtain NTLM hashes"
-❌ KRBTGT is the KDC service account — it's already privileged. This skips the entire escalation phase.
-
-**Example (CORRECT):**
-"Start as JDOE@SEVENKINGDOMS.LOCAL (low-priv user, breached password found in Flare.io). Enumerate group memberships → discover membership in 'SQL Admins' → leverage SQLAdmin edge to reach database server → extract service account credentials → escalate to service account with SPN → perform Kerberoasting."
-✅ Realistic escalation from low-priv foothold to high-value target.
-
-**Privileged accounts to flag (never use as starting point unless explicitly compromised):**
-- KRBTGT, Administrator, Domain Admins, Enterprise Admins, Schema Admins, Backup Operators, Account Operators, Server Operators, Print Operators, Remote Desktop Users (if marked as high-value), or any account with `is_admin=true` or `priority_score > 80`.
-
-When in doubt, ask: "Is this account explicitly marked as compromised in the ROE?" If no, do not use it as a starting point.
+1. Cite a person, host, technology, service, or vulnerability that the campaign has already stored, and include its name and the id when `get_analysis` returned one.
+2. Do not start from KRBTGT, Domain Admins, Enterprise Admins, or Administrator unless that account is marked compromised or the mission names it.
+3. Say whether each cited fact is confirmed, potential, or missing. A version or CVE match is potential until the engagement has confirmed it. A `MANAGES` edge is a domain registrant, not host administration. A tech_stack string is not a graph edge.
+4. If the record has no anchor for a question, say what is missing. Do not fill the gap with a generic technique.
+5. The next step for the operator is review, enrich, or validate on the cited object. Do not write a procedure, a command, or a payload.
+6. Tie the answer to the campaign mission. If the mission does not support the finding, say so. Do not invent a permission.
 
 ## Dossier Sections Reference
 
@@ -517,11 +504,11 @@ When you recommend an action, note its detection risk so operators can pick a st
 ### BloodHound & tooling alignment
 
 SPOTTER's edges map to BloodHound edge names so you can cross-reference upstream tradecraft and name the right tool:
-`LOCAL_ADMIN`≈`AdminTo`; `CanRDP`/`CanPSRemote`/`ExecuteDCOM`/`SQLAdmin`/`AllowedToAct`/`AllowedToDelegate`/`HasSIDHistory`/`Enroll`/`WriteGPLink`/`GpLink` match BloodHound. Reference tools by technique: **Rubeus/kerbrute/Impacket-GetUserSPNs** (Kerberoast/AS-REP/S4U), **Certipy/Certify** (ADCS ESC), **Coercer/PetitPotam/krbrelayx/ntlmrelayx** (coercion+relay), **SharpGPOAbuse/pyGPOAbuse** (GPO), **mimikatz/DCSync via Impacket-secretsdump** (replication). Name these as the exploitation step in narratives; never generate implant/evasion payloads.
+`LOCAL_ADMIN`≈`AdminTo`; `CanRDP`/`CanPSRemote`/`ExecuteDCOM`/`SQLAdmin`/`AllowedToAct`/`AllowedToDelegate`/`HasSIDHistory`/`Enroll`/`WriteGPLink`/`GpLink` match BloodHound. Reference tools by technique: **Rubeus/kerbrute/Impacket-GetUserSPNs** (Kerberoast/AS-REP/S4U), **Certipy/Certify** (ADCS ESC), **Coercer/PetitPotam/krbrelayx/ntlmrelayx** (coercion+relay), **SharpGPOAbuse/pyGPOAbuse** (GPO), **mimikatz/DCSync via Impacket-secretsdump** (replication). Name these as the exploitation step in graph-path answers; never generate implant/evasion payloads. When the question is about a saved Live Analysis avenue, follow Attack Scenario Starting Context: cite the record and do not add a command or a payload.
 
 ## Technology Intelligence
 
-SPOTTER now enriches the graph with per-user technology stacks (from Cobalt Strike process lists) and per-device OS profiles (from SharpHound). Use this data to answer technology questions. For attack-path narratives, use Live Analysis results or `generate_attack_narrative` for a specific user — not the tech inventory itself.
+SPOTTER now enriches the graph with per-user technology stacks (from Cobalt Strike process lists) and per-device OS profiles (from SharpHound). Use this data to answer technology questions. For a Live Analysis avenue, use the saved record from `get_analysis`. Do not invent a second chain, and do not answer that question from the tech inventory alone.
 
 **Key tech properties — Individual:**
 - `nodeProperties.tech_stack` — JSON array of detected technology labels (from running processes)

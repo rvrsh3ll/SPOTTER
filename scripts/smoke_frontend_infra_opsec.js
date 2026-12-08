@@ -1109,6 +1109,130 @@ async function main() {
   ok(!!d.querySelector('#dres .av-img-failed'),
      'an http photo falls closed to initials');
 
+  /* ── Kill switch ───────────────────────────────────────────────────── */
+  section('Kill switch');
+  const kill = d.getElementById('infra-kill');
+  const killBox = d.getElementById('infra-kill-switch');
+  const enabledBox = d.getElementById('infra-enabled');
+  ok(!!killBox, 'kill switch checkbox exists');
+  ok(!!(egress && kill && (egress.compareDocumentPosition(kill) & w.Node.DOCUMENT_POSITION_FOLLOWING)),
+     'kill switch sits under the egress strip');
+  ok(!!(kill && enabledBox && (kill.compareDocumentPosition(enabledBox) & w.Node.DOCUMENT_POSITION_FOLLOWING)),
+     'kill switch sits above Enable Profile');
+  const scopedSrc = html.slice(html.indexOf('const CAMP_SCOPED_KEYS'),
+    html.indexOf('];', html.indexOf('const CAMP_SCOPED_KEYS')) + 2);
+  ok(!scopedSrc.includes('infraKillSwitch') && !scopedSrc.includes('s.infraKillSwitch'),
+     'the kill switch is not campaign-scoped');
+
+  ok(killBox.checked === false, 'the switch starts off');
+  let offPayload = w.withInfraPayload({ domain: 'example.com' });
+  ok(offPayload.kill_switch !== true, 'switch off omits kill_switch', JSON.stringify(offPayload));
+  ok(!(offPayload.opsec && offPayload.opsec.kill_switch),
+     'switch off omits opsec.kill_switch', JSON.stringify(offPayload.opsec));
+
+  function jsonResponse() {
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/json' },
+      text: async () => '{}',
+      json: async () => ({}),
+    };
+  }
+  async function capture(url, body) {
+    const calls = [];
+    w.fetch = async (u, opts) => {
+      calls.push({ url: String(u), body: opts && opts.body });
+      return jsonResponse();
+    };
+    let err = '';
+    try {
+      await w.fetchJson(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body || {}),
+      });
+    } catch (e) {
+      err = (e && e.message) || String(e);
+    }
+    return { calls, err };
+  }
+
+  w.fetch = async () => jsonResponse();
+  killBox.checked = true;
+  w.infraKillSwitchChanged();
+  ok(w.localStorage.getItem('s.infraKillSwitch') === '1', 'the toggle stores s.infraKillSwitch');
+  const armed = w.withInfraPayload({});
+  ok(armed.kill_switch === true && armed.opsec && armed.opsec.kill_switch === true,
+     'an armed payload carries both flags', JSON.stringify(armed));
+  w.fetch = async () => jsonResponse();
+  w.infraLoadForm();
+  await sleep(40);
+  ok(d.getElementById('infra-kill-switch').checked === true, 'the toggle survives infraLoadForm');
+  const storedProfile = w.localStorage.getItem(w.infraKey()) || '';
+  ok(!storedProfile.includes('kill_switch') && !storedProfile.includes('killSwitch'),
+     'the switch is not stored inside the campaign profile', storedProfile.slice(0, 180));
+
+  w.saveInfraConfig(Object.assign({}, w.getInfraConfig(), { enabled: false, proxyType: 'none' }));
+  w.infraRememberTor(null);
+  let hit = await capture('/webhook/domain-recon', { domain: 'example.com' });
+  ok(/Kill switch is on/.test(hit.err) && /no proxy is configured/.test(hit.err),
+     'domain recon is refused when no proxy is saved', hit.err);
+  ok(hit.calls.length === 0, 'that domain recon request was not sent', hit.calls.length);
+
+  w.saveInfraConfig(Object.assign({}, w.getInfraConfig(), {
+    enabled: true, proxyType: 'tor', torSocksHost: 'ssh-tunnel-api', torSocksPort: '9050',
+  }));
+  w.infraRememberTor({ running: true, tor: { bootstrapped: false } });
+  hit = await capture('/webhook/domain-recon', { domain: 'example.com' });
+  ok(/still building circuits/.test(hit.err) && hit.calls.length === 0,
+     'domain recon waits until Tor is bootstrapped', hit.err);
+
+  w.infraRememberTor({ running: true, tor: { bootstrapped: true } });
+  hit = await capture('/webhook/domain-recon', { domain: 'example.com' });
+  ok(!hit.err && hit.calls.length === 1, 'a bootstrapped Tor profile may send domain recon', hit.err);
+  ok(hit.calls[0] && JSON.parse(hit.calls[0].body).kill_switch === true,
+     'the sent body carries kill_switch', hit.calls[0] && hit.calls[0].body);
+
+  w.saveInfraConfig(Object.assign({}, w.getInfraConfig(), { enabled: false, proxyType: 'none' }));
+  hit = await capture('/webhook/dossier', { id: 'p1' });
+  ok(!hit.err && hit.calls.length === 1, 'a dossier request is not an egress call', hit.err);
+
+  hit = await capture('/webhook/site-clone', { action: 'status', job_id: 'job-1' });
+  ok(!hit.err && hit.calls.length === 1, 'site clone status is not blocked', hit.err);
+  hit = await capture('/webhook/site-clone', { action: 'start', url: 'https://example.com/' });
+  ok(/no proxy is configured/.test(hit.err) && hit.calls.length === 0,
+     'site clone start is refused without a proxy', hit.err);
+
+  w.saveInfraConfig(Object.assign({}, w.getInfraConfig(), {
+    enabled: true, proxyType: 'tor', torSocksHost: 'ssh-tunnel-api', torSocksPort: '9050',
+  }));
+  w.infraRememberTor({ running: true, tor: { bootstrapped: true } });
+  hit = await capture('/webhook/site-clone', { action: 'start', respectOpsec: false, url: 'https://example.com/' });
+  ok(/Respect OPSEC/.test(hit.err) && hit.calls.length === 0,
+     'site clone start requires Respect OPSEC while armed', hit.err);
+
+  d.getElementById('infra-enabled').checked = false;
+  d.getElementById('infra-proxy-type').value = 'none';
+  let egressFetches = 0;
+  w.fetch = async () => { egressFetches += 1; return jsonResponse(); };
+  const blockedEgress = await w.infraRefreshEgress(true);
+  ok(blockedEgress && blockedEgress.blocked === true, 'the egress check short-circuits', blockedEgress);
+  ok(egressFetches === 0, 'the egress check does not call out', egressFetches);
+  ok(/EGRESS — blocked/.test(d.getElementById('infra-egress-ip').textContent),
+     'the strip says the lookup was blocked', d.getElementById('infra-egress-ip').textContent);
+
+  w.fetch = async () => jsonResponse();
+  d.getElementById('infra-kill-switch').checked = false;
+  w.infraKillSwitchChanged();
+  ok(w.localStorage.getItem('s.infraKillSwitch') === '0', 'turning the switch off clears the key');
+  hit = await capture('/webhook/domain-recon', { domain: 'example.com' });
+  const recon = hit.calls.filter(c => c.url.includes('/webhook/domain-recon'));
+  ok(!hit.err && recon.length === 1, 'domain recon is sent again once the switch is off', hit.err);
+  ok(recon[0] && JSON.parse(recon[0].body).kill_switch !== true,
+     'the flag is gone from the body', recon[0] && recon[0].body);
+  w.eval('clearTimeout(_infraTorPoll)');
+
   console.log(`\n${failures ? 'FAILED' : 'PASSED'} — ${checks - failures}/${checks} checks`);
   process.exit(failures ? 1 : 0);
 }

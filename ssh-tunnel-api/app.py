@@ -1679,6 +1679,58 @@ def _proxy_from_spec(spec: Any) -> Tuple[Optional[Dict[str, str]], str, str]:
     return None, "", f"unsupported proxy type '{ptype}'"
 
 
+def _proxy_socket_open(proxy_url: str, timeout: float = 1.5) -> bool:
+    """True when the proxy itself accepts TCP. Does not contact the target."""
+    raw = (proxy_url or "").strip()
+    if not raw:
+        return False
+    parts = urlsplit(raw if "://" in raw else "//" + raw)
+    host = parts.hostname
+    if not host:
+        return False
+    port = parts.port
+    if not port:
+        scheme = (parts.scheme or "").lower()
+        port = 443 if scheme == "https" else (8080 if scheme == "http" else 1080)
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _kill_switch_block_reason(data: Any, proxies: Optional[Dict[str, str]]) -> str:
+    """Empty when the egress check may run. Otherwise the lookup must not start."""
+    if not isinstance(data, dict) or data.get("kill_switch") is not True:
+        return ""
+    if not proxies:
+        return "Kill switch is on and no proxy is established. No lookup was attempted."
+    sample = next((str(v) for v in proxies.values() if v), "")
+    if not _proxy_socket_open(sample):
+        return "Kill switch is on and the proxy is not accepting connections. No lookup was attempted."
+    return ""
+
+
+def _egress_blocked(reason: str) -> Any:
+    return jsonify(
+        {
+            "ok": False,
+            "blocked": True,
+            "error": reason,
+            "ip": "",
+            "geo": {},
+            "via": "blocked",
+            "proxied": False,
+            "source": "",
+            "geo_source": "",
+            "user_agent": "",
+            "elapsed_ms": 0,
+            "checked_at": int(time.time()),
+            "errors": [reason],
+        }
+    )
+
+
 @app.post("/tunnel/egress")
 def egress_check() -> Any:
     try:
@@ -1696,6 +1748,9 @@ def egress_check() -> Any:
     proxies, via, err = _proxy_from_spec(data.get("proxy"))
     if err:
         return _error_json(err, 400, "invalid_request")
+    blocked = _kill_switch_block_reason(data, proxies)
+    if blocked:
+        return _egress_blocked(blocked)
 
     user_agent = str(data.get("user_agent") or "").strip()[:512]
     try:

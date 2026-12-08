@@ -21,6 +21,10 @@ did not ask to be proxied stays direct. Callers that must skip the campaign
 proxy (Shodan/FOFA Bypass Proxy) pass `proxies={}` — an omitted or other
 value is overwritten.
 
+`kill_switch` changes that. While it is set, an external URL with no proxy,
+or with a proxy that is not accepting connections, raises `EgressBlocked`
+instead of leaving from this host. The empty-dict bypass does not override it.
+
 Usage:
     from spotter_proxy import resolve_proxy, proxies_dict, install_guard_from_body
 
@@ -35,7 +39,8 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
-from typing import Any, Dict, List, Optional
+import socket
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlparse
 
 
@@ -162,6 +167,63 @@ def _no_proxy_suffixes() -> List[str]:
     return names
 
 
+class EgressBlocked(RuntimeError):
+    """Kill switch is on and this request would leave without a live proxy."""
+
+
+def kill_switch_from_body(body: Any) -> bool:
+    """True when a webhook body armed the Infrastructure kill switch.
+
+    The dashboard sends a top-level flag and copies it onto `opsec`, because
+    Site Clone forwards the opsec object and the other workflows forward the
+    body. Either one is enough. A missing flag stays off.
+    """
+    if not isinstance(body, dict):
+        return False
+    if body.get("kill_switch") is True:
+        return True
+    opsec = body.get("opsec")
+    return isinstance(opsec, dict) and opsec.get("kill_switch") is True
+
+
+def proxy_endpoint(proxy_url: Optional[str]) -> Tuple[str, int]:
+    """Host and port of a proxy URL. Port 0 means the URL did not name one."""
+    raw = (proxy_url or "").strip()
+    if not raw:
+        return "", 0
+    parts = urlparse(raw if "://" in raw else "//" + raw)
+    host = parts.hostname or ""
+    try:
+        port = int(parts.port or 0)
+    except ValueError:
+        return host, 0
+    if host and not port:
+        scheme = (parts.scheme or "").lower()
+        if scheme == "https":
+            port = 443
+        elif scheme == "http":
+            port = 8080
+        else:
+            port = 1080
+    return host, port
+
+
+def proxy_is_reachable(proxy_url: Optional[str], timeout: float = 1.5) -> bool:
+    """True when the proxy process accepts a TCP connection.
+
+    This checks the proxy, not the target. A closed port is 'not established':
+    the caller must not fall through to a direct connection.
+    """
+    host, port = proxy_endpoint(proxy_url)
+    if not host or port < 1 or port > 65535:
+        return False
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
 def url_needs_proxy(url: Any) -> bool:
     """True when this URL must ride the campaign proxy.
 
@@ -195,41 +257,75 @@ def url_needs_proxy(url: Any) -> bool:
     return True
 
 
-def install_egress_guard(requests_mod: Any, proxies: Optional[Dict[str, str]]) -> None:
+_KILL_NO_PROXY = "Kill switch is on and no proxy is established"
+_KILL_DOWN = "Kill switch is on and the proxy is not accepting connections"
+_KILL_BYPASS = "Kill switch is on; a direct connection is refused"
+
+
+def install_egress_guard(
+    requests_mod: Any,
+    proxies: Optional[Dict[str, str]],
+    *,
+    kill_switch: bool = False,
+) -> None:
     """Force `proxies` onto every external `requests` call in this process.
 
-    No-op when there is no proxy, or when `requests_mod` has no Session
-    (the offline workflow smokes stub the module). A second call replaces
-    the proxy the first call installed. Internal URLs are not touched, and
-    `trust_env` is left as the caller set it so an empty campaign envelope
-    can still honour `SPOTTER_PROXY_URL`.
+    No-op when there is no proxy and the kill switch is off, or when
+    `requests_mod` has no Session (the offline workflow smokes stub the
+    module). A second call replaces the proxy the first call installed.
+    An empty proxy does not clear a guard already installed, unless this
+    call also arms the kill switch — that call must block, not keep the
+    previous proxy. Internal URLs are not touched, and `trust_env` is left
+    as the caller set it so an empty campaign envelope can still honour
+    `SPOTTER_PROXY_URL` while the switch is off.
+
+    With the kill switch on, an external URL raises `EgressBlocked` when
+    no proxy was given, the proxy port is closed, or the caller passed
+    `proxies={}` (the Shodan/FOFA bypass). The request is not sent.
 
     Each n8n code node runs in its own subprocess, so the patch does not
     leak into the next workflow.
     """
-    if not proxies:
+    if not proxies and not kill_switch:
         return
     forced: Dict[str, str] = {}
-    for key, value in proxies.items():
+    for key, value in (proxies or {}).items():
         coerced = coerce_remote_dns(str(value or ""))
         if coerced:
             forced[str(key)] = coerced
-    if not forced:
-        return
+    block = ""
+    if kill_switch and not forced:
+        block = _KILL_NO_PROXY
+    elif kill_switch:
+        sample = next(iter(forced.values()))
+        if not proxy_is_reachable(sample):
+            block = _KILL_DOWN
     session_cls = getattr(requests_mod, "Session", None)
     original = getattr(session_cls, "request", None) if session_cls is not None else None
     if original is None or not callable(original):
         return
-    session_cls._spotter_egress_proxies = forced
+    session_cls._spotter_egress_proxies = forced or None
+    session_cls._spotter_kill_switch = bool(kill_switch)
+    session_cls._spotter_proxy_block = block
     if getattr(original, "_spotter_egress_guard", False):
         return
 
     def guarded(self, method, url, *args, **kwargs):
         current = getattr(session_cls, "_spotter_egress_proxies", None)
+        kill = bool(getattr(session_cls, "_spotter_kill_switch", False))
+        reason = getattr(session_cls, "_spotter_proxy_block", "") or ""
         # An explicit empty dict is the operator bypass (Configuration →
-        # Shodan/FOFA Bypass Proxy). Omitting proxies, or passing the campaign
-        # dict, is forced onto the campaign proxy so a forgotten kwargs cannot
-        # leak the host IP. Target probes must never pass {}.
+        # Shodan/FOFA Bypass Proxy). The kill switch closes that hole: a
+        # direct hop is the leak the switch exists to stop. Omitting
+        # proxies, or passing the campaign dict, is forced onto the proxy
+        # so a forgotten kwargs cannot leak the host IP.
+        if url_needs_proxy(url) and kill:
+            if reason:
+                raise EgressBlocked(reason)
+            if not current:
+                raise EgressBlocked(_KILL_NO_PROXY)
+            if kwargs.get("proxies") == {}:
+                raise EgressBlocked(_KILL_BYPASS)
         if current and url_needs_proxy(url) and kwargs.get("proxies") != {}:
             kwargs["proxies"] = current
         return original(self, method, url, *args, **kwargs)
@@ -242,7 +338,9 @@ def install_guard_from_body(requests_mod: Any, body: Any) -> Optional[Dict[str, 
     """Install the guard from a webhook body. Returns the proxies dict or None."""
     spec = body.get("proxy") if isinstance(body, dict) else None
     proxies = proxies_dict(proxy_url_from_spec(spec))
-    install_egress_guard(requests_mod, proxies)
+    install_egress_guard(
+        requests_mod, proxies, kill_switch=kill_switch_from_body(body),
+    )
     return proxies
 
 

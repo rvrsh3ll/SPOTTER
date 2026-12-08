@@ -476,6 +476,16 @@ def lookup():
     if not full_name:
         return jsonify({"error": "full_name is required"}), 400
 
+    armed = body.get("kill_switch") is True
+    if not armed:
+        opsec = body.get("opsec")
+        armed = isinstance(opsec, dict) and opsec.get("kill_switch") is True
+    if armed and not proxy_url:
+        return jsonify({
+            "error": "Kill switch is on and no proxy is established",
+            "blocked": True,
+        }), 409
+
     match = _find_best_match(full_name, email, company, location, linkedin_url, proxies, ua)
 
     if match is None:
