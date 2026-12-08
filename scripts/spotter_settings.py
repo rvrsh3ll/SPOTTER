@@ -764,16 +764,19 @@ SETTINGS_SPEC: Dict[str, Dict[str, Any]] = {
     "TRANSLATE_OCR_ENABLED": {
         "type": "int", "default": 1, "lo": 0, "hi": 1,
         "group": "Translation", "label": "Screenshot OCR",
-        "help": "1 = the Web tab can OCR an EyeWitness screenshot and translate "
-                "the text. The PNG is left untouched; OCR lives in a sidecar "
-                "JSON next to it.",
+        "help": "1 = the Web tab can OCR an EyeWitness or GoWitness screenshot "
+                "and translate the text. The image is left untouched; OCR lives "
+                "in a sidecar JSON next to it and is shown on the Web tab and "
+                "to the Prompt tab.",
     },
     "TRANSLATE_OCR_ON_INGEST": {
         "type": "int", "default": 0, "lo": 0, "hi": 1,
         "group": "Translation", "label": "OCR high-value shots at ingest",
-        "help": "1 = EyeWitness ingest OCRs high-value / default-cred "
-                "screenshots automatically. Off by default so a 200-host sweep "
-                "does not stall the upload ack.",
+        "help": "1 = EyeWitness and GoWitness ingest OCR high-value shots "
+                "(default-cred rows, login and management pages) and store a "
+                "short excerpt on the website. Capped at 40 screenshots per "
+                "upload. Off by default so a large sweep does not stall the "
+                "background parse. The Web tab can still OCR one shot at a time.",
     },
     "TRANSLATE_MAX_CHARS": {
         "type": "int", "default": 4000, "lo": 200, "hi": 20000,

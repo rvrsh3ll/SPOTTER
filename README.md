@@ -361,8 +361,38 @@ uid). After changing the mounts or `nginx.conf`, **recreate** (not just restart)
 Credential scanning (Titus/WF11) skips EyeWitness uploads on purpose — the `Default Creds`
 column and captured HTML would otherwise register as recovered credentials.
 
+The Ingest tab's **Context** note is stored on every website from that upload
+(`ingest_context`). The Web tab shows it on the card and in the detail view.
+The Prompt tab reads it through `get_web_inventory` and `search_intel`. OCR
+text from **OCR & translate** (or from ingest, when `TRANSLATE_OCR_ON_INGEST`
+is on) is returned with the same inventory.
+
 Offline contract tests: `python3 scripts/smoke_eyewitness.py`,
+`python3 scripts/smoke_gowitness.py`,
 `python3 scripts/smoke_workflow06.py`, and `node scripts/smoke_frontend_web.js`.
+
+---
+
+## GoWitness screenshot ingest
+
+SPOTTER also ingests [gowitness](https://github.com/sensepost/gowitness) output.
+Zip the directory that contains `gowitness.sqlite3` (v3 `results` or v2 `urls`)
+and `screenshots/`, and drop it on the Ingest tab. JSONL (`--write-jsonl`,
+file named `gowitness.jsonl` or sitting next to `screenshots/`) and the
+gowitness CSV writer are accepted too. A wide run uses the host script:
+
+```bash
+python3 scripts/ingest_gowitness.py --input ./gw-out --campaign demo-01 --dry-run
+python3 scripts/ingest_gowitness.py --input ./gw-out --campaign demo-01 \
+    --context "external VPN and camera sweep"
+```
+
+Each URL becomes the same built-in `Website` node EyeWitness writes, with
+`source=gowitness`, detected technologies, the interesting response headers
+(`Server`, `X-Powered-By`, `WWW-Authenticate`), and the screenshot URL. Login
+portals, management interfaces, VPN gateways and cameras are flagged
+high-value from the title, URL and technologies. The Context note and OCR
+text surface in the same Web and Prompt places as an EyeWitness run.
 
 ---
 
@@ -2106,7 +2136,7 @@ below is an inventory of the workflow files, not a manual import procedure:
 | `03-enrichment-orchestrator.json` | Gravatar / Maigret / LinkedIn / breach enrichment. Webhook only: a request with no `sketch_id` is skipped. Bounded by `SOCIAL_MAX_PER_RUN` (25) and incremental via the `social_enriched` flag |
 | `04-attack-path-analyzer.json` | Scores AD attack paths, writes high-value marks to dossiers |
 | `05-dossier-exporter.json` | Exports operator dossiers (JSON / Markdown) |
-| `06-manual-upload-handler.json` | Upload endpoint for Open WebUI + curl. Sniffs the bytes and routes to a per-format parser (SharpHound ZIP, **PingCastle `ad_hc_*.xml`/`.json`**, nmap, Amass, Nessus, **EyeWitness ZIP**, ScoutSuite, CSV, Cobalt, JSON, plain text) |
+| `06-manual-upload-handler.json` | Upload endpoint for Open WebUI + curl. Sniffs the bytes and routes to a per-format parser (SharpHound ZIP, **PingCastle `ad_hc_*.xml`/`.json`**, nmap, Amass, Nessus, **EyeWitness ZIP**, **GoWitness ZIP**, ScoutSuite, CSV, Cobalt, JSON, plain text). The Ingest Context note is stamped on every parsed node |
 | `07-clear-graph.json` | Wipes the active Sketch (use with caution) |
 | `08-llm-query-gateway.json` | Proxies LLM graph queries (search / dossier / attack paths / Cypher / schema) |
 | `09-flare-ingestor.json` | Ingests Flare.io breach / credential data for the sketch on the request. A body with no `sketch_id` is skipped. Bounded by `FLARE_MAX_PER_RUN` (250) — one Flare search per individual. Targeted runs from a dossier ignore the cap |
@@ -2128,7 +2158,7 @@ below is an inventory of the workflow files, not a manual import procedure:
 | `23-c2-agents.json` | `/webhook/agents` — the unified C2 roster behind the **Agents** tab: Cobalt Strike beacons, Brute Ratel badgers, Adaptix agents and Tuoni agents side by side, live/stale decided from `last_checkin` against `active_minutes` (default 30). It imports `c2_common.framework_display` hard rather than falling back to a local map — a fallback would relabel every badger as a beacon and look like it worked. **Framework-agnostic:** adding a C2 needs no change here, only the two `c2_common` registry entries |
 | `24-notifications.json` | `/webhook/notifications` — the header ticker's feed, and **the only alerting surface in SPOTTER**. It replaced the Slack emitters stripped from WF01/02/04/09/13/14/25. `scripts/spotter_notify.py` sweeps the graph on a rate limit (attack scores, C2 check-ins, Flare breaches, alert tags, cloud buckets), diffs against what it already reported, and persists each notification as a node labelled **both** `:SpotterMeta` and `:SpotterNotification` carrying **no** `sketch_id` — so WF07's orphan sweep inherits its existing guard and cannot delete the feed. Its sketch comes from the campaign registry, never the request body. Reading never raises: a failed sweep degrades to "no new notifications" rather than painting an error across every operator's header |
 | `25-vulnerability-context.json` | `/webhook/vuln-context` contextualizes ingested Nessus findings (exploit availability, ATT&CK, priority) and rolls them up onto the affected hosts; `/webhook/vuln-summary` reads the campaign's vulnerability picture back for the UI and the LLM tool |
-| `26-web-inventory.json` | `/webhook/web-inventory` reads every `Website` node in the campaign sketch (captured by EyeWitness ingest) back for the **Web** tab — URL, resolved host, page title, category, default-cred hits and the served screenshot URL |
+| `26-web-inventory.json` | `/webhook/web-inventory` reads every `Website` node in the campaign sketch (EyeWitness or GoWitness ingest) back for the **Web** tab — URL, resolved host, page title, category, technologies, the Ingest Context note, OCR text, default-cred hits and the served screenshot URL |
 | `27-super-enrich.json` | `/webhook/super-enrich` — operator-initiated identity pivot for one selected person (the Targets tab's `Action ▾` fans out 1–5). AD seed → LinkedIn lookup → maigret username variants → socid-extractor profile mining → Flare **exact-email** search on each discovered alternate address → password-reuse and password-format correlation, written back into the dossier fields that are read everywhere and written by nobody (`personal_emails`, `personal_phones`, `personal_location`, `work_history`, `social_*`). Exact-email rather than username keyword on purpose — that is WF09's own contract, and the keyword search it removed bled hundreds of unrelated people onto one person. Cleartext credential values ride the synchronous response only, never the graph |
 | `29-analysis-correction.json` | Captures operator corrections for analysis results in the local analysis history |
 | `30-russian-corporate-intel.json` | Queries public Russian corporate registries (EGRUL, PEP, procurement, courts, bailiffs) through the campaign OPSEC envelope |
@@ -2434,7 +2464,11 @@ curl -sk -X POST https://spotter.localhost:5443/webhook/upload \
 # Large EyeWitness sweep (over the 1 GB in-runner cap): ingest on the host.
 # A ZIP between 32 MB and 1 GB can be uploaded in the browser; it is chunked to disk.
 python3 scripts/ingest_eyewitness.py --input ./ew-out --campaign YOUR_CAMPAIGN --dry-run
-python3 scripts/ingest_eyewitness.py --input ./ew-out --campaign YOUR_CAMPAIGN
+python3 scripts/ingest_eyewitness.py --input ./ew-out --campaign YOUR_CAMPAIGN --context "what this sweep is"
+
+# GoWitness (zip the directory that contains gowitness.sqlite3 and screenshots/)
+python3 scripts/ingest_gowitness.py --input ./gw-out --campaign YOUR_CAMPAIGN --dry-run
+python3 scripts/ingest_gowitness.py --input ./gw-out --campaign YOUR_CAMPAIGN --context "what this sweep is"
 
 # Read the web-endpoint inventory back (backs the Web tab)
 curl -sk -X POST https://spotter.localhost:5443/webhook/web-inventory \
@@ -2709,14 +2743,14 @@ The SPOTTER frontend at https://spotter.localhost:5443 is organized into operato
 |---|---|
 | **Objectives** | Campaign goals, scope, and RoE reminders, plus the primary target and any **Additional Target Organizations** (name, domains, emails, URLs, technologies, notes). **ENRICH DOMAIN** on the company email and on each additional org card runs Domain Recon (WF13) for that organization's domains; **Send URLs to Active** queues a Site Clone |
 | **Infrastructure** | Egress identity, proxy profile (HTTP / SOCKS5 / **TOR**), managed SSH tunnel, OPSEC presets for User-Agent and DNS resolvers (Western plus RU/CN options), and a kill switch that refuses external calls unless the saved proxy is up |
-| **Ingest** | Drag-and-drop upload for SharpHound, PingCastle, nmap, CSV, images, and plain text |
+| **Ingest** | Drag-and-drop upload for SharpHound, PingCastle, nmap, CSV, EyeWitness and GoWitness screenshot runs, and plain text. The Context field is stored on the parsed nodes and shown on the Web and Prompt tabs |
 | **Dossier** | Search and export Individual dossiers |
 | **Targets** | Prioritized targets across **all** recon, in two views — **People** (individuals, ranked on a blended AD + OSINT score) and **Assets** (AD computers, scanned IPs, subdomains, websites, cloud storage, and services, each tagged with a Type); roster and bulk dossier export. Websites, domains and subdomains can be sent to **Active → Site Clone**. |
 | **Active** | Activities that contact the target directly. **Site Clone** downloads a site with HTTrack (depth, timeouts, size caps, robots, asset toggles, OPSEC User-Agent/proxy/DNS — fail-closed so lookups do not use Docker DNS), optionally deobfuscates JavaScript with webcrack (and cloned sourcemaps), and mines the offline tree for emails, people, forms, JS endpoints, secret-shaped strings, comments, sourcemaps, EXIF, and text OCR'd from cloned images (and image-based PDFs). Findings are written to the campaign sketch (WF32) and the offline tree is indexed for the Prompt tab's *Ask the Company Website* tool. Live Domain Recon crawling stays removed. |
 | **Prompt** | Chat with the campaign's full intelligence picture; export the transcript |
 | **Live Analysis** | Three sections: **Domain Recon** (WF13 — DNS/WHOIS/CT, subdomains, Shodan + Censys, FOFA + BinaryEdge, Flare, social, cloud buckets; one cached record per domain, with a switcher when a campaign has more than one domain; the menu enriches the focused domain, its organization, or every configured domain), **Credential & Breach Exposure** (every Flare surface, joined), and **Security Analysis** (WF10: three cited avenues — identity, exposed technology, and the mission — for the whole campaign or one organization; a slot with nothing to cite is a gap) |
 | **Agents** | Live C2 sessions from every framework in one roster — Cobalt Strike **beacons**, Brute Ratel **badgers**, Adaptix **agents** and Tuoni **agents**, filterable, sortable, with per-agent host, user, listener and process detail. Backed by WF23; live-vs-stale derives from `last_checkin` |
-| **Web** | Every `Website` node EyeWitness captured, with its screenshot — filterable *All / Screenshots / High-value / Default creds*. Backed by WF26 |
+| **Web** | Every `Website` node from an EyeWitness or GoWitness ingest, with its screenshot, the Ingest Context note, and OCR text — filterable *All / Screenshots / High-value / Default creds*. Backed by WF26 |
 | **Tech Intel** | OS inventory, technology stacks, CVE context, and risk tiers. With more than one organization, chips under the header show All or one target; endpoint rows with no internet domain stay on the primary |
 
 ### Ingest tab — upload limits
@@ -3312,7 +3346,7 @@ database, so it must be redeployed with `scripts/setup_openwebui.py` (or pasted 
 
 The loop appends every tool result to the message array and removes nothing, so a long investigation
 grows the request round by round. Fixed overhead is already ~6.5k tokens (the system prompt with its
-live inventory block, plus the nineteen tool schemas), and `MAX_TOOL_ROUNDS = 12` allows twelve more
+live inventory block, plus the twenty tool schemas), and `MAX_TOOL_ROUNDS = 12` allows twelve more
 results of up to `TOOL_RESULT_MAX_CHARS` each — about **78k tokens** if nothing intervenes. The
 backend on this host does not serve that:
 

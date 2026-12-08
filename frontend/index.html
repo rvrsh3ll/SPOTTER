@@ -1574,6 +1574,7 @@ details.ti-collapse:not([open]) > summary.ti-section .ti-chev::before { content:
 .web-meta { margin-top: 4px; font-family: var(--mono); font-size: 9px; color: var(--dim); display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
 .web-fqdn { color: var(--data); font-weight: 500; word-break: break-all; }
 .web-title { margin-top: 3px; font-size: 10px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.web-ctx { margin-top: 3px; font-size: 10px; color: var(--data); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .web-cat {
   display: inline-block; padding: 1px 6px; border-radius: 2px; font-family: var(--mono);
   font-size: 8px; letter-spacing: .06em; text-transform: uppercase;
@@ -2494,6 +2495,8 @@ ROE: No destructive actions. C2 callbacks limited to business hours. Notify clie
           <span class="dz-tag">Amass output</span>
           <span class="dz-tag">Cobalt Strike export</span>
           <span class="dz-tag">CSV</span>
+          <span class="dz-tag">EyeWitness ZIP</span>
+          <span class="dz-tag">GoWitness ZIP</span>
           <span class="dz-tag">plain text</span>
         </div>
         <div id="dzfn" aria-live="polite"></div>
@@ -2507,9 +2510,10 @@ ROE: No destructive actions. C2 callbacks limited to business hours. Notify clie
       </div>
       <div style="font-family:var(--mono);font-size:9px;color:var(--dim);line-height:1.6;margin-bottom:6px;">
         Optional &mdash; what is this data? e.g. <strong>&ldquo;tasklist from WS-014&rdquo;</strong>,
-        <strong>&ldquo;internal subnet host list&rdquo;</strong>. Steers how formless data is parsed and stored, and is
-        kept as this campaign&rsquo;s analyst context for <strong>Run Tech Inventory</strong>. Naming the host links
-        what is found to it.
+        <strong>&ldquo;external VPN sweep, April&rdquo;</strong>. Steers how formless data is parsed and stored, and is
+        kept as this campaign&rsquo;s analyst context for <strong>Run Tech Inventory</strong> and the Prompt tab.
+        On an EyeWitness or GoWitness upload the same note is stored on every website, and the Web tab
+        and <strong>get_web_inventory</strong> show it next to the screenshot.
       </div>
       <textarea id="ictx" rows="3" placeholder="Describe the pasted or attached data…" oninput="ictxChg()"></textarea>
 
@@ -3730,7 +3734,8 @@ function _hostIngestCommands() {
     + '<br><span style="opacity:.85">CloudSchism &nbsp;<strong>python3 scripts/ingest_cloudschism.py --input &lt;scan-output-dir&gt; --campaign ' + camp + '</strong></span>'
     + '<br><span style="opacity:.85">SharpHound &nbsp;&nbsp;<strong>python3 scripts/ingest_sharphound_large.py --zip &lt;file&gt; --campaign ' + camp + '</strong></span>'
     + '<br><span style="opacity:.85">Nessus &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<strong>python3 scripts/ingest_nessus_large.py --input &lt;file&gt; --campaign ' + camp + '</strong></span>'
-    + '<br><span style="opacity:.85">EyeWitness &nbsp;&nbsp;<strong>python3 scripts/ingest_eyewitness.py --input &lt;output-dir&gt; --campaign ' + camp + '</strong></span>';
+    + '<br><span style="opacity:.85">EyeWitness &nbsp;&nbsp;<strong>python3 scripts/ingest_eyewitness.py --input &lt;output-dir&gt; --campaign ' + camp + ' --context "&lt;note&gt;"</strong></span>'
+    + '<br><span style="opacity:.85">GoWitness &nbsp;&nbsp;<strong>python3 scripts/ingest_gowitness.py --input &lt;output-dir&gt; --campaign ' + camp + ' --context "&lt;note&gt;"</strong></span>';
 }
 
 function _fileCapBanner(file, limit) {
@@ -9626,11 +9631,11 @@ function closeAgentDetail() {
   if (modal._kh) { modal.removeEventListener('keydown', modal._kh); modal._kh = null; }
 }
 
-/* ── WEB (EyeWitness web recon) ─────────────────────────────────────
+/* ── WEB (EyeWitness and GoWitness) ─────────────────────────────────
    Backed by WF26 (/webhook/web-inventory): every built-in Website node in the
-   campaign sketch, most captured by EyeWitness ingest (WF06). Screenshots are
-   FILES served auth-gated at /screenshots/ — never stored in the graph, so the
-   node carries only a relative path we render as an <img>. */
+   campaign sketch. Screenshots are FILES served auth-gated at /screenshots/.
+   The Ingest Context note is ingest_context on the node. OCR text is either
+   the excerpt stored at ingest or the sidecar JSON WF26 reads back. */
 const WEB_TTL = 60000;
 let _webCache = null;
 let _webSearch = '';
@@ -9673,6 +9678,22 @@ async function loadWeb(force) {
   } finally { es('websp'); }
 }
 
+/* Prompt-tab read of the same inventory. Uses the Web tab cache when it is
+   fresh and otherwise fetches quietly — no spinner, no toast. */
+async function _chatWeb() {
+  if (_webCache && (Date.now() - _webCache.ts) < WEB_TTL) return _webCache;
+  try {
+    const d = await fetchJson(apiUrl('web-inventory'), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({})
+    });
+    if (!d || d.error) return _webCache;
+    _webCache = { sites: d.sites || [], stats: d.stats || {}, ts: Date.now() };
+    return _webCache;
+  } catch (e) {
+    return _webCache;
+  }
+}
+
 function searchWeb(v) { _webSearch = String(v || '').trim().toLowerCase(); renderWeb(); }
 
 function setWebFilter(f) {
@@ -9700,7 +9721,9 @@ function _webFiltered() {
   else if (_webFilter === 'creds')     list = list.filter(s => s.has_default_creds);
   if (_webSearch) {
     const q = _webSearch;
-    list = list.filter(s => [s.url, s.title, s.resolved, s.category, _fqdnFromUrl(s.url)]
+    list = list.filter(s => [s.url, s.title, s.title_translated, s.resolved, s.category,
+      s.technologies, s.ingest_context, s.ocr_text, s.ocr_translated, s.server,
+      s.final_url, s.source, _fqdnFromUrl(s.url)]
       .filter(Boolean).some(x => String(x).toLowerCase().includes(q)));
   }
   return list;
@@ -9738,6 +9761,8 @@ function renderWeb() {
       cell(st.with_screenshot, 'Screenshots', 'ti-data') +
       cell(st.high_value, 'High-value', (st.high_value || 0) > 0 ? 'ti-warn' : '') +
       cell(st.with_default_creds, 'Default creds', (st.with_default_creds || 0) > 0 ? 'ti-crit' : '') +
+      cell(st.with_context, 'With context', (st.with_context || 0) > 0 ? 'ti-data' : '') +
+      cell(st.with_ocr, 'OCR text', (st.with_ocr || 0) > 0 ? 'ti-data' : '') +
       cell(st.active, 'Active');
   }
   const list = _webFiltered();
@@ -9750,7 +9775,7 @@ function renderWeb() {
         ? `All endpoints are out of scope — click <strong>Out of scope (${oosN})</strong> to show them`
         : cache.sites.length
       ? 'No endpoints match this filter.'
-      : 'No web endpoints yet — ingest an EyeWitness run from the Ingest tab (zip the output dir), or run scripts/ingest_eyewitness.py.'}</div>`;
+      : 'No web endpoints yet — ingest an EyeWitness or GoWitness zip from the Ingest tab, or run scripts/ingest_eyewitness.py / scripts/ingest_gowitness.py. The Context field on that upload is stored on each website.'}</div>`;
     return;
   }
   const comp = getDevCompromised(), oi = getDevOITargets(), val = getDevValTargets(), _ixW = _scopeIndex('assets');
@@ -9761,6 +9786,9 @@ function renderWeb() {
       ? `<img class="web-thumb" src="${esc(shot)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'web-thumb web-thumb-none',textContent:'screenshot missing'}))">`
       : `<div class="web-thumb web-thumb-none">no screenshot</div>`;
     const cat = s.category ? `<span class="web-cat">${esc(s.category)}</span>` : '';
+    const srcBadge = (s.source === 'gowitness' || s.source === 'eyewitness')
+      ? `<span class="web-cat">${esc(s.source === 'gowitness' ? 'gowitness' : 'eyewitness')}</span>` : '';
+    const tech = s.technologies ? `<span class="web-cat" title="${esc(s.technologies)}">${esc(String(s.technologies).split(',')[0].trim())}</span>` : '';
     const hv  = s.is_high_value ? `<span class="web-badge web-hv" title="High-value target">★ high-value</span>` : '';
     const cr  = s.has_default_creds ? `<span class="web-badge web-cr" title="Default credentials identified">creds</span>` : '';
     const fq  = _fqdnFromUrl(s.url);
@@ -9783,8 +9811,9 @@ function renderWeb() {
         ${thumb}
         <div class="web-card-body">
           <div class="web-url">${esc(s.url)} ${oosBadge}</div>
-          <div class="web-meta">${fqChip} ${esc(s.resolved || '')} ${cat} ${hv} ${cr}</div>
+          <div class="web-meta">${fqChip} ${esc(s.resolved || '')} ${srcBadge} ${cat} ${tech} ${hv} ${cr}</div>
           ${s.title ? `<div class="web-title">${_tr(s.title, s.title_translated, s.source_lang)}</div>` : ''}
+          ${s.ingest_context ? `<div class="web-ctx" title="${esc(s.ingest_context)}">${esc(s.ingest_context)}</div>` : ''}
         </div>
       </button>
       <div class="web-card-body" style="padding-top:0;">${marks}</div>
@@ -9856,7 +9885,21 @@ function openWebDetail(i) {
     ${kv('Request status', s.request_status)}
     ${kv('Active', s.active ? 'Yes' : 'No')}
     ${kv('Source', s.source)}
+    ${kv('Final URL', s.final_url)}
+    ${kv('Server', s.server)}
+    ${kv('Technologies', s.technologies)}
+    ${kv('Perception hash', s.perception_hash)}
   </div>`;
+
+  if (s.ingest_context) {
+    html += `<div class="dev-dm-section">Ingest context</div><div class="dev-dm-grid">${kv('Note', s.ingest_context)}</div>`;
+  }
+  if (s.ocr_text || s.ocr_translated) {
+    html += `<div class="dev-dm-section">Screenshot text</div><div class="dev-dm-grid">`;
+    if (s.ocr_translated) html += kv('Translated', s.ocr_translated);
+    if (s.ocr_text) html += `<div class="dev-dm-kv"><span class="dev-k">OCR</span><span class="dev-v"><pre style="white-space:pre-wrap;margin:0;">${esc(s.ocr_text)}</pre></span></div>`;
+    html += `</div>`;
+  }
 
   if (s.has_default_creds) {
     html += `<div class="dev-dm-section">Default credentials identified</div><div class="dev-dm-grid">${kv('Signature', s.default_creds)}</div>`;
@@ -9897,6 +9940,12 @@ async function ocrWebScreenshot(i) {
     }
     const orig = d.ocr_text || '';
     const trn = d.translated || '';
+    s.ocr_text = orig;
+    s.ocr_translated = trn;
+    if (d.source_lang) s.source_lang = d.source_lang;
+    if (_webCache && _webCache.stats) {
+      _webCache.stats.with_ocr = (_webCache.sites || []).filter(x => x.ocr_text).length;
+    }
     body.innerHTML =
       (d.source_lang ? `<span class="tr-chip">${esc(d.source_lang)}</span>` : '')
       + (trn ? `<div class="web-ocr-tr">${esc(trn)}</div>` : '')
@@ -13031,6 +13080,23 @@ function spotterDataInventory() {
       : 'No scanner findings — the operator ingests a Nessus CSV on the Ingest tab, then clicks Load Findings in the Tech Intel tab.',
   });
 
+  const webCache = (typeof _webCache !== 'undefined') ? _webCache : null;
+  const webSites = webCache && Array.isArray(webCache.sites) ? webCache.sites : null;
+  items.push({
+    source: 'Web screenshots (WF26: EyeWitness and GoWitness websites, screenshot, Ingest Context note, OCR text)',
+    tool: 'get_web_inventory',
+    status: webSites && webSites.length ? 'AVAILABLE' : 'EMPTY',
+    detail: webSites && webSites.length
+      ? [
+          webSites.length + ' endpoints',
+          webSites.filter(s => s.has_screenshot).length + ' screenshots',
+          webSites.filter(s => s.ingest_context).length + ' with an Ingest Context note',
+          webSites.filter(s => s.ocr_text).length + ' with OCR text',
+          'cached ' + (webCache.ts ? _fmtAge(webCache.ts) : 'unknown'),
+        ].join(', ')
+      : 'No web inventory cached yet. Ingest an EyeWitness or GoWitness zip on the Ingest tab (the Context field is stored on each website). get_web_inventory loads it.',
+  });
+
   items.push({
     source: 'Analyst context (what the operator said each upload was — one Context line per ingest, browser-local, never written to the graph)',
     tool: 'get_campaign_context',
@@ -13728,6 +13794,26 @@ async function _toolSearchIntel(args) {
   if (ingest.length) scan('ingest_log', 'get_campaign_context', ingest);
   else skipped.push('ingest_log (nothing ingested in this browser)');
 
+  let web = _webCache;
+  if (!web || !(web.sites || []).length) {
+    try { web = await _chatWeb(); } catch (e) { web = null; }
+  }
+  const webSites = web && Array.isArray(web.sites) ? web.sites : [];
+  if (webSites.length) {
+    const kept = _scopeFilter(webSites, _webMarkKey, _scopeIndex('assets'),
+      { showOOS: false, showFP: false }).rows;
+    scan('web_screenshots', 'get_web_inventory', kept.slice(0, 400).map(s => ({
+      url: s.url, title: s.title, resolved: s.resolved, category: s.category,
+      technologies: s.technologies, source: s.source,
+      context: s.ingest_context || '',
+      ocr: (s.ocr_text || '').slice(0, 400),
+      server: s.server || '',
+      default_creds: s.has_default_creds ? s.default_creds : '',
+    })));
+  } else {
+    skipped.push('web_screenshots (no EyeWitness or GoWitness ingest yet — Ingest tab)');
+  }
+
   const bySource = {};
   hits.forEach(h => { bySource[h.source] = (bySource[h.source] || 0) + 1; });
 
@@ -13806,12 +13892,83 @@ function _toolVulnerabilities(args) {
   return out;
 }
 
+/* EyeWitness / GoWitness websites (WF26). The Ingest Context note and any OCR
+   text ride on each row. Out-of-scope and false-positive endpoints are removed. */
+async function _toolWebInventory(args) {
+  let cache = _webCache;
+  if (!cache || (Date.now() - cache.ts) >= WEB_TTL) {
+    try { cache = await _chatWeb(); } catch (e) { cache = null; }
+  }
+  const raw = cache && Array.isArray(cache.sites) ? cache.sites : [];
+  if (!raw.length) {
+    return {
+      status: 'empty',
+      message: 'No web screenshots are in this campaign. Ingest an EyeWitness or GoWitness zip on the Ingest tab (or run scripts/ingest_eyewitness.py / scripts/ingest_gowitness.py). The Context field on that upload is stored on each website and shown here. Do not report this as "no websites".',
+    };
+  }
+  const sites = _scopeFilter(raw, _webMarkKey, _scopeIndex('assets'),
+    { showOOS: false, showFP: false }).rows;
+  const section = String(args.section || 'summary').toLowerCase();
+  const limit = Math.max(1, Math.min(80, parseInt(args.limit, 10) || 25));
+  const query = String(args.query || '').toLowerCase().trim();
+  const blob = (s) => [s.url, s.title, s.title_translated, s.resolved, s.category,
+    s.technologies, s.ingest_context, s.ocr_text, s.ocr_translated, s.server,
+    s.final_url, s.source, s.default_creds].filter(Boolean).join(' ').toLowerCase();
+  const rows = sites.filter(s => !query || blob(s).includes(query));
+  const slim = (s) => ({
+    url: s.url,
+    title: s.title || '',
+    title_translated: s.title_translated || '',
+    resolved: s.resolved || '',
+    final_url: s.final_url || '',
+    category: s.category || '',
+    technologies: s.technologies || '',
+    source: s.source || '',
+    request_status: s.request_status || '',
+    server: s.server || '',
+    has_screenshot: !!s.has_screenshot,
+    is_high_value: !!s.is_high_value,
+    has_default_creds: !!s.has_default_creds,
+    default_creds: s.has_default_creds ? (s.default_creds || '') : '',
+    ingest_context: s.ingest_context || '',
+    ocr_text: (s.ocr_text || '').slice(0, 800),
+    ocr_translated: (s.ocr_translated || '').slice(0, 800),
+  });
+  const out = {
+    status: 'ok',
+    section,
+    total: sites.length,
+    matched: rows.length,
+    with_screenshot: sites.filter(s => s.has_screenshot).length,
+    with_context: sites.filter(s => s.ingest_context).length,
+    with_ocr: sites.filter(s => s.ocr_text).length,
+    high_value: sites.filter(s => s.is_high_value).length,
+    sources: {
+      eyewitness: sites.filter(s => s.source === 'eyewitness').length,
+      gowitness: sites.filter(s => s.source === 'gowitness').length,
+    },
+  };
+  if (!sites.filter(s => s.ocr_text).length) {
+    out.ocr_note = 'No OCR text yet. It is stored when TRANSLATE_OCR_ON_INGEST is on, or after OCR & translate on a screenshot in the Web tab.';
+  }
+  if (section === 'summary') out.sample = rows.slice(0, Math.min(limit, 8)).map(slim);
+  if (section === 'endpoints' || section === 'all') out.endpoints = rows.slice(0, limit).map(slim);
+  if (section === 'context' || section === 'all') {
+    out.context = rows.filter(s => s.ingest_context).slice(0, limit).map(slim);
+  }
+  if (section === 'ocr' || section === 'all') {
+    out.ocr = rows.filter(s => s.ocr_text || s.ocr_translated).slice(0, limit).map(slim);
+  }
+  return out;
+}
+
 /* Client-side tool table. Keys must match the tool names in SPOTTER_TOOLS. */
 const LOCAL_TOOLS = {
   get_campaign_context: _toolCampaignContext,
   get_osint_recon:      _toolOsintRecon,
   get_tech_intel:       _toolTechIntel,
   get_vulnerabilities:  _toolVulnerabilities,
+  get_web_inventory:    _toolWebInventory,
   get_analysis:         _toolAnalysis,
   list_targets:         _toolListTargets,
   search_intel:         _toolSearchIntel,
@@ -13997,8 +14154,23 @@ const SPOTTER_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'get_web_inventory',
+      description: 'Websites captured by an EyeWitness or GoWitness ingest (workflow 26): URL, page title, resolved host, EyeWitness category or GoWitness technologies, server header, screenshot flag, the Ingest-tab Context note stored on each website, and OCR text from the screenshot when it has been read. Use this for "what did the screenshot say", "which page is the VPN login", and "what context did the operator attach to this sweep". An empty result means no screenshot run has been ingested — say so, and name the Ingest tab. Entities the operator marked Out of Scope or False Positive are already removed.',
+      parameters: {
+        type: 'object',
+        properties: {
+          section: { type: 'string', description: 'summary (default) | endpoints | context | ocr | all' },
+          query:   { type: 'string', description: 'Optional keyword (URL, title, technology, context note, OCR text)' },
+          limit:   { type: 'integer', description: 'Max rows (default 25)' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'search_intel',
-      description: 'Keyword sweep across ALL locally held campaign intelligence at once — OSINT recon, tech inventory, analysis records, target dossiers and the ingest log. Use it when you do not know which store holds a fact; each hit names the tool that returns the full record. Entities the operator marked Out of Scope or False Positive are already removed from what this returns.',
+      description: 'Keyword sweep across ALL locally held campaign intelligence at once — OSINT recon, tech inventory, web screenshots (EyeWitness / GoWitness, including the Ingest Context note and OCR text), analysis records, target dossiers and the ingest log. Use it when you do not know which store holds a fact; each hit names the tool that returns the full record. Entities the operator marked Out of Scope or False Positive are already removed from what this returns.',
       parameters: {
         type: 'object',
         properties: {
@@ -14465,7 +14637,7 @@ function _llmErrorHint(e, llmBase, llmModel) {
 /* ── model context budget ──────────────────────────────────────────────────
    The agent loop in sendChat() appends every tool result to `messages` and
    removes nothing, so an investigation grows the request without bound. The
-   fixed overhead alone is ~6.5k tokens (system prompt + the nineteen tool
+   fixed overhead alone is ~6.5k tokens (system prompt + the twenty tool
    schemas) and MAX_TOOL_ROUNDS allows twelve more results of up to
    TOOL_RESULT_MAX_CHARS each — ~78k tokens against backends that serve a
    fraction of that. Both of this host's backends were measured well under it:
@@ -15138,7 +15310,7 @@ You assist authorized red team operators during legitimate, scoped engagements u
 
 ## Tools
 
-You have nineteen tools, split between the graph (served by the n8n gateway) and the campaign intelligence stores held on the operator's workstation (OSINT recon, technology inventory, vulnerability scan findings, analysis records, target dossiers). Both are equally reachable — the tool call is the only way to read either. Each tool's own schema carries its arguments and its caveats; read them there rather than expecting a second copy here.
+You have twenty tools, split between the graph (served by the n8n gateway) and the campaign intelligence stores held on the operator's workstation (OSINT recon, technology inventory, vulnerability scan findings, web screenshots, analysis records, target dossiers). Both are equally reachable — the tool call is the only way to read either. Each tool's own schema carries its arguments and its caveats; read them there rather than expecting a second copy here.
 
 You MUST call a tool before answering any question about specific users, groups, computers, AD permissions, OSINT findings, breaches, technologies or analysis output. Never guess or hallucinate entity details, and never claim you cannot access campaign data — consult the live inventory above, then call the matching tool. If a store is genuinely EMPTY, name the tab/workflow that fills it.
 
@@ -15149,6 +15321,7 @@ The tools are supplied through the function-calling interface. Invoke them direc
 - External / internet-facing / OSINT question (domains, subdomains, certificates, exposed ports, breaches, leaked credentials, company profile) → get_osint_recon
 - Software, OS versions, EOL, CVEs inferred from an inventory → get_tech_intel
 - Scanner findings, "what is exploitable", CVEs confirmed on a specific host, patch priority → get_vulnerabilities
+- Web screenshots from EyeWitness or GoWitness (page title, technologies, the Ingest-tab Context note, OCR text) → get_web_inventory
 - "What did the analysis find", scored targets, scenarios → get_analysis
 - Roster / who is compromised / who has a beacon → list_targets
 - AD identities, groups, ACEs, sessions, attack paths → search_entities, get_dossier, get_attack_paths, run_cypher, get_graph_schema
@@ -23674,14 +23847,14 @@ function _fmtBadgeClass(fmt) {
   // externally-facing inventory, and the palette is deliberately four colours.
   // Nessus sits with the network scanners for the same reason CloudSchism does:
   // it is an outside-in inventory of hosts, not a list of people.
-  if (f === 'nmap' || f === 'amass' || f === 'cloudschism' || f === 'nessus' || f === 'eyewitness') return 'fmt-net';
+  if (f === 'nmap' || f === 'amass' || f === 'cloudschism' || f === 'nessus' || f === 'eyewitness' || f === 'gowitness') return 'fmt-net';
   if (f === 'csv' || f.includes('cobalt'))       return 'fmt-list';
   return 'fmt-def';
 }
 function _fmtLabel(fmt) {
   const MAP = {
     sharphound:'SharpHound', zip_unknown:'ZIP', pingcastle:'PingCastle',
-    cloudschism:'CloudSchism', nessus:'Nessus', eyewitness:'EyeWitness',
+    cloudschism:'CloudSchism', nessus:'Nessus', eyewitness:'EyeWitness', gowitness:'GoWitness',
     nmap:'nmap XML', amass:'Amass',
     csv:'CSV', cobalt:'Cobalt', cobalt_log:'CS Log',
     json:'JSON', text:'Text', text_llm:'Text·LLM', paste:'Paste',

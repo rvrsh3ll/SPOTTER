@@ -122,6 +122,14 @@ def _format_from_zip_names(raw_names: List[str]) -> str:
         base = os.path.basename(n).lower()
         if base in ("ew.db", "requests.csv"):
             return "eyewitness"
+    # Before the EyeWitness `screens/*.png` heuristic. A gowitness tree is
+    # `screenshots/` plus gowitness.sqlite3; `screenshots/` does not contain
+    # the substring `screens/`, but check the database name explicitly so a
+    # jpeg-only run is not left as zip_unknown.
+    from gowitness_parser import zip_names_are_gowitness
+    if zip_names_are_gowitness(raw_names):
+        return "gowitness"
+    for n in raw_names:
         norm = n.replace("\\", "/").lower()
         if "screens/" in norm and norm.endswith(".png"):
             return "eyewitness"
@@ -136,7 +144,8 @@ def detect_format(data: bytes, filename: str = "") -> str:
     """
     Return a format string:
     sharphound | cloudschism | pingcastle | nessus | nmap | amass | shareacl |
-        csv | cobalt | subdomain_jsonl | json | pdf | docx | text
+        csv | cobalt | subdomain_jsonl | json | pdf | docx | eyewitness |
+        gowitness | text
     """
     fname = (filename or "").lower()
 
@@ -166,6 +175,10 @@ def detect_format(data: bytes, filename: str = "") -> str:
                 return _format_from_zip_names(zf.namelist())
         except Exception:
             return "zip_unknown"
+
+    fname_base = os.path.basename(fname)
+    if data.startswith(b"SQLite format 3") and "gowitness" in fname_base:
+        return "gowitness"
 
     # PingCastle health check — must precede both the nmap XML sniff (both are
     # <?xml ...>) and the JSON branch (ad_hc_<domain>.json is valid JSON).
@@ -200,6 +213,12 @@ def detect_format(data: bytes, filename: str = "") -> str:
 
     if _looks_like_subdomain_jsonl(data, filename):
         return "subdomain_jsonl"
+
+    from gowitness_parser import is_gowitness_csv, is_gowitness_loose
+    if is_gowitness_loose(data, filename):
+        return "gowitness"
+    if is_gowitness_csv(data, filename):
+        return "gowitness"
 
     # JSON
     stripped = data.lstrip()
@@ -614,6 +633,25 @@ def _parse_eyewitness(
     from eyewitness_parser import parse_bytes as parse_ew_bytes
 
     result = parse_ew_bytes(data, sketch_id=sketch_id, screenshots_dir=SCREENSHOTS_DIR)
+    nodes, edges = result.to_flowsint_batch()
+    return nodes, edges, list(result.errors), result.summary()
+
+
+def _parse_gowitness(
+    data: bytes,
+    filename: str = "",
+    ingest: bool = False,
+    sketch_id: Optional[str] = None,
+) -> Tuple[List[dict], List[dict], List[str], Dict[str, Any]]:
+    """Parse a gowitness zip / sqlite / JSONL / CSV into Website (+ Ip) nodes.
+
+    Same screenshot directory and built-in Website type as EyeWitness. `ingest`
+    is accepted for signature symmetry; the image copy happens whenever the
+    screenshots dir is writable, because the bytes only exist in this upload.
+    """
+    from gowitness_parser import parse_bytes as parse_gw_bytes
+
+    result = parse_gw_bytes(data, sketch_id=sketch_id, screenshots_dir=SCREENSHOTS_DIR)
     nodes, edges = result.to_flowsint_batch()
     return nodes, edges, list(result.errors), result.summary()
 
@@ -1970,6 +2008,10 @@ def route_bytes(
             nodes, edges, ew_errors, report = _parse_eyewitness(
                 data, filename, ingest, sketch_id)
             errors.extend(ew_errors)
+        elif fmt == "gowitness":
+            nodes, edges, gw_errors, report = _parse_gowitness(
+                data, filename, ingest, sketch_id)
+            errors.extend(gw_errors)
         elif fmt in ("pdf", "docx"):
             nodes, edges, doc_errors, report = _parse_document(
                 data, filename, fmt, sketch_id)

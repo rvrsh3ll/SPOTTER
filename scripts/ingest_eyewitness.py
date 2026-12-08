@@ -130,6 +130,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--dry-run", action="store_true",
                     help="parse and report what would land; write nothing")
     ap.add_argument("--env-file", default=DEFAULT_ENV_FILE)
+    ap.add_argument("--context", default="",
+                    help="analyst note stored on every website from this run "
+                         "(the Ingest tab Context field does the same)")
     ap.add_argument("--json", action="store_true", help="emit a machine-readable summary")
     args = ap.parse_args(argv)
 
@@ -169,6 +172,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                                      screenshots_dir=shot_dir)
 
         nodes, edges = result.to_flowsint_batch()
+        if args.context:
+            note = " ".join(args.context.split())[:2000]
+            for node in nodes:
+                data = node.get("data")
+                if isinstance(data, dict):
+                    data.setdefault("ingest_context", note)
         info = result.summary()
         _log(f"  parsed  : {len(nodes)} nodes, {len(edges)} edges "
              f"({info['hosts']} web endpoints, {info['with_screenshot']} screenshots, "

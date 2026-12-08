@@ -154,6 +154,11 @@ CASES = [
      upload(SHARPHOUND, "20260804_bloodhound.zip"), True, "sharphound", "Parse SharpHound"),
     ("EyeWitness zip routes to Parse EyeWitness, not zip_unknown",
      upload(EYEWITNESS, "eyewitness.zip"), True, "eyewitness", "Parse EyeWitness"),
+    ("GoWitness zip routes to the screenshot parser, not the LLM fallback",
+     upload(_zip({
+         "gowitness.sqlite3": "SQLite format 3\x00",
+         "screenshots/vpn.jpg": "JPEGDATA",
+     }), "gowitness.zip"), True, "gowitness", "Parse EyeWitness"),
     ("password-protected archive is rejected, not silently imported as empty",
      upload(_mark_encrypted(CLOUDSCHISM), "cloudschism-out.zip"), False, "cloudschism", "DEAD END"),
     ("an empty payload field is rejected",

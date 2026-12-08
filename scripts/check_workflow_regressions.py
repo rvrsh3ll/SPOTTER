@@ -664,6 +664,7 @@ def run_checks() -> List[str]:
     # Titus must skip EyeWitness output: its "Default Creds" column and HTML source
     # would otherwise register as recovered credentials.
     require_contains("06", "Scan Credentials (Titus)", n06_titus, "eyewitness", failures)
+    require_contains("06", "Scan Credentials (Titus)", n06_titus, "gowitness", failures)
     # Titus base64-encodes the file into another webhook. A staged report over
     # the credential-scan cap must be skipped before that read.
     require_contains("06", "Scan Credentials (Titus)", n06_titus, "SPOTTER_CRED_SCAN_MAX_BYTES", failures)

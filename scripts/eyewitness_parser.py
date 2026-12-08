@@ -126,6 +126,49 @@ def _safe_shot_name(url: str) -> str:
     return name + ".png"
 
 
+# How many high-value shots one ingest may send through the OCR sidecar.
+# The flag is off by default; when it is on, an uncapped sweep stalls the
+# background parse on one tesseract+translation call per screenshot.
+_OCR_BUDGET = 40
+
+
+def attach_screenshot_ocr(
+    props: Dict[str, Any],
+    screenshot_url: str,
+    sketch_id: Optional[str],
+    budget: List[int],
+) -> bool:
+    """Store a capped OCR excerpt on the node when TRANSLATE_OCR_ON_INGEST is on.
+
+    The full text stays in the `<png>.ocr.json` sidecar the translate service
+    writes. This copy is what the Web tab and the Prompt tab read back from
+    the graph. Never raises. `budget` is a one-element list of calls left.
+    """
+    if not screenshot_url or not budget or budget[0] <= 0:
+        return False
+    try:
+        import spotter_translate as st
+        if not st.ocr_on_ingest():
+            return False
+        budget[0] -= 1
+        body = st.ocr_via_sidecar(screenshot_url, sketch_id or "default")
+    except Exception:
+        return False
+    if not isinstance(body, dict):
+        return False
+    text = str(body.get("ocr_text") or "").strip()
+    if not text:
+        return False
+    props["ocr_text"] = text[:1500]
+    translated = str(body.get("translated") or "").strip()
+    if translated:
+        props["ocr_translated"] = translated[:1500]
+    lang = str(body.get("source_lang") or "").strip()
+    if lang and not props.get("source_lang"):
+        props["source_lang"] = lang
+    return True
+
+
 class EyewitnessResult:
     """Symmetric with the nessus/cloudschism parsers: nodes/edges + report + errors."""
 
@@ -136,6 +179,7 @@ class EyewitnessResult:
         self.report: Dict[str, Any] = {
             "hosts": 0,
             "with_screenshot": 0,
+            "with_ocr": 0,
             "with_default_creds": 0,
             "high_value": 0,
             "by_category": {},
@@ -205,6 +249,7 @@ def _emit_rows(
     seen_ips: set = set()
     seen_urls: set = set()
     dropped = 0
+    ocr_budget = [_OCR_BUDGET]
 
     for row in reader:
         if not row or all(not str(c).strip() for c in row):
@@ -302,13 +347,10 @@ def _emit_rows(
         res.report["hosts"] += 1
         if screenshot_url:
             res.report["with_screenshot"] += 1
-            if is_high_value:
-                try:
-                    import spotter_translate as st
-                    if st.ocr_on_ingest():
-                        st.ocr_via_sidecar(screenshot_url, sketch_id or "default")
-                except Exception:
-                    pass
+            if is_high_value and attach_screenshot_ocr(
+                data_props, screenshot_url, sketch_id, ocr_budget,
+            ):
+                res.report["with_ocr"] += 1
         if has_creds:
             res.report["with_default_creds"] += 1
         if is_high_value:

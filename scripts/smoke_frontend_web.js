@@ -51,7 +51,9 @@ const SITES = [
     category: 'idrac', default_creds: '(Dell iDRAC) root/calvin', has_default_creds: true,
     is_high_value: true, screenshot_url: '/screenshots/sk1/10.0.0.5_8443_login.png',
     has_screenshot: true, protocol: 'https', port: '8443', active: true,
-    request_status: 'Successful', source: 'eyewitness' },
+    request_status: 'Successful', source: 'eyewitness',
+    ingest_context: 'perimeter cameras, building 4',
+    technologies: '', ocr_text: '' },
   { id: 'e2', url: 'http://host9.corp.local/', title: '', resolved: '10.0.0.9',
     category: '', default_creds: '', has_default_creds: false, is_high_value: false,
     screenshot_url: '', has_screenshot: false, protocol: 'http', port: '80', active: false,
@@ -62,7 +64,7 @@ const STATS = { total: 2, with_screenshot: 1, with_default_creds: 1, high_value:
 
 function cards() { return [...d.querySelectorAll('#web-res .web-card')]; }
 
-setTimeout(() => {
+setTimeout(async () => {
   console.log('WEB tab — gallery, filters, screenshot URL guard, detail modal');
 
   /* ── modal CSS wiring ────────────────────────────────────────────────────
@@ -170,6 +172,11 @@ setTimeout(() => {
      'modal shows the full screenshot', shot && shot.getAttribute('src'));
   ok(d.getElementById('webdm-body').textContent.includes('root/calvin'),
      'modal surfaces the identified default credentials');
+  ok(d.getElementById('webdm-body').textContent.includes('perimeter cameras, building 4'),
+     'modal surfaces the Ingest Context note stored on the website');
+  ok(cards()[0].querySelector('.web-ctx') &&
+     cards()[0].querySelector('.web-ctx').textContent.includes('perimeter cameras'),
+     'gallery card shows the context note');
   ok(d.getElementById('web-ocr-btn'),
      'a screenshot endpoint offers OCR & translate');
   w.closeWebDetail();
@@ -186,6 +193,16 @@ setTimeout(() => {
   ok(d.getElementById('webdm-host').textContent.includes('host9.corp.local'),
      'modal subtitle shows the FQDN');
   w.closeWebDetail();
+
+  section('Prompt tab reads screenshot context');
+  const inv = await w.executeSpotterTool('get_web_inventory', {
+    section: 'context', query: 'building 4',
+  });
+  ok(inv && inv.status === 'ok' && (inv.context || []).some(r => (r.ingest_context || '').includes('building 4')),
+     'get_web_inventory returns the Ingest Context note', JSON.stringify(inv).slice(0, 300));
+  const hits = await w.executeSpotterTool('search_intel', { query: 'building 4', limit: 5 });
+  const webHit = (hits.hits || []).some(h => h.source === 'web_screenshots' || h.tool === 'get_web_inventory');
+  ok(webHit, 'search_intel walks web screenshots', JSON.stringify(hits.hits || []).slice(0, 300));
 
   console.log(`\n${checks - failures}/${checks} checks passed`);
   process.exit(failures ? 1 : 0);
