@@ -54,6 +54,131 @@ META_KEY = "settings"
 #
 # `group` and `label` drive the Configuration panel; `help` is the hint text.
 SETTINGS_SPEC: Dict[str, Dict[str, Any]] = {
+    # --- Third-party connections ---
+    # A hard gate on the outbound call, not a hidden checkbox. Off skips that
+    # vendor and the run says the module was disabled. Default 1, so an
+    # existing install keeps today's behavior until an operator turns one off.
+    # The panel override wins over a .env pin of the same name.
+    "FLARE_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "Flare.io",
+        "help": "Off skips api.flare.io in domain recon, individual ingest, and "
+                "Super-Enrich. The run says the module was disabled.",
+    },
+    "SHODAN_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "Shodan",
+        "help": "Off skips the Shodan API and InternetDB. Censys has its own switch. "
+                "Probes of the engagement target are unchanged.",
+    },
+    "FOFA_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "FOFA",
+        "help": "Off skips fofa.info. It does not fall through to probing the target.",
+    },
+    "CENSYS_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "Censys",
+        "help": "Off skips search.censys.io. Shodan is a separate switch.",
+    },
+    "BINARYEDGE_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "BinaryEdge",
+        "help": "Off skips api.binaryedge.io.",
+    },
+    "GRAYHAT_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "GreyHat Warfare",
+        "help": "Off skips the GreyHat index of public buckets. Active name guessing "
+                "has its own switch.",
+    },
+    "BUCKET_PROBE_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "Cloud bucket probes",
+        "help": "Off stops active AWS, GCS, and Azure name guessing. GreyHat stays "
+                "on unless its own switch is off.",
+    },
+    "THC_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "ip.thc.org",
+        "help": "Off skips subdomain, CNAME, and reverse-DNS lookups on ip.thc.org.",
+    },
+    "IPINFO_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "ipinfo.io",
+        "help": "Off skips the ipinfo.io hosting and ASN lookup.",
+    },
+    "RDAP_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "RDAP",
+        "help": "Off skips RDAP registration lookups.",
+    },
+    "CT_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "Certificate transparency",
+        "help": "Off skips CertKit and CertCreep (crt.sh and precert.ru).",
+    },
+    "HH_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "HeadHunter (hh.ru)",
+        "help": "Off skips hh.ru employer and vacancy lookups.",
+    },
+    "TAVILY_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "Tavily",
+        "help": "Off skips Tavily search and the Tavily site-crawl backend.",
+    },
+    "SERP_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "Search engines",
+        "help": "Off skips SerpAPI, Bing, and DuckDuckGo for the LinkedIn index and "
+                "for job search. This path does not contact linkedin.com.",
+    },
+    "EDGAR_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "SEC EDGAR",
+        "help": "Off skips SEC EDGAR. The same name as the deployment pin: a value "
+                "saved here wins over EDGAR_ENABLED in .env.",
+    },
+    "LINKEDIN_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "LinkedIn sidecar",
+        "help": "Off skips the LinkedIn sidecar used by social enrichment and "
+                "Super-Enrich. The company-page index via search engines is the "
+                "Search engines switch.",
+    },
+    "MAIGRET_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "Maigret",
+        "help": "Off skips Maigret username search and socid profile extraction.",
+    },
+    "NVD_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "NVD",
+        "help": "Off skips services.nvd.nist.gov. An empty skip is not stored as "
+                "a clean product with no CVEs.",
+    },
+    "MITRE_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "MITRE ATT&CK download",
+        "help": "Off skips downloading the ATT&CK bundle. A bundle already on disk "
+                "still loads.",
+    },
+    "RUS_CORP_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "Russian corporate portals",
+        "help": "Off skips the Russian corporate-registry lookups.",
+    },
+    "RUS_LEAK_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "Russian leak databases",
+        "help": "Off skips Russian leak-database lookups.",
+    },
+    "TELEGRAM_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "Telegram OSINT bots",
+        "help": "Off skips Telegram bot API calls.",
+    },
     # --- Attack path analysis (workflow 04) ---
     "MAX_ATTACK_HOPS": {
         "type": "int", "default": 4, "lo": 1, "hi": 8,
@@ -181,27 +306,187 @@ SETTINGS_SPEC: Dict[str, Dict[str, Any]] = {
         "help": "Per-request timeout. The service is free and best-effort, so "
                 "treat slowness as expected rather than exceptional.",
     },
-    # --- OSINT third-party APIs (workflow 13) ---
-    # The campaign proxy is the default for every external lookup. Shodan and
-    # FOFA (and Censys / BinaryEdge on the same cards) can skip it when the
-    # vendor refuses that egress — Cloudflare 403 on Tor is the usual case.
-    # Target HTTP probes stay on the campaign proxy either way.
+    # --- OSINT third-party APIs ---
+    # The campaign proxy is the default for every external lookup. Each vendor
+    # has its own bypass: on sends that vendor's calls from this host. Target
+    # probes and DNS stay on the campaign proxy. The kill switch still refuses
+    # a direct hop. Default 0, so an existing install keeps using the proxy.
+    "FLARE_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "Flare.io: Bypass Proxy",
+        "help": "On = call api.flare.io from this host, skipping the campaign "
+                "proxy. The host address is then visible to Flare. Off = honour "
+                "the campaign proxy. The kill switch still refuses a direct hop.",
+    },
     "SHODAN_BYPASS_PROXY": {
         "type": "int", "default": 0, "lo": 0, "hi": 1,
         "group": "OSINT egress", "label": "Shodan: Bypass Proxy",
-        "help": "On = query api.shodan.io, internetdb.shodan.io and Censys from "
-                "this host, skipping the campaign proxy. Shodan/Cloudflare refuse "
+        "help": "On = query api.shodan.io and internetdb.shodan.io from this "
+                "host, skipping the campaign proxy. Shodan/Cloudflare refuse "
                 "most Tor exits (HTTP 403), which makes a proxied run look empty. "
-                "The host address is then visible to Shodan. Target probes stay "
-                "on the campaign proxy. Off = honour the campaign proxy.",
+                "The host address is then visible to Shodan. Censys has its own "
+                "switch. Target probes stay on the campaign proxy. Off = honour "
+                "the campaign proxy. The kill switch still refuses a direct hop.",
     },
     "FOFA_BYPASS_PROXY": {
         "type": "int", "default": 0, "lo": 0, "hi": 1,
         "group": "OSINT egress", "label": "FOFA: Bypass Proxy",
-        "help": "On = query fofa.info and BinaryEdge from this host, skipping "
-                "the campaign proxy. Use this when FOFA refuses the campaign "
-                "egress. The host address is then visible to FOFA. Off = honour "
-                "the campaign proxy.",
+        "help": "On = query fofa.info from this host, skipping the campaign "
+                "proxy. Use this when FOFA refuses the campaign egress. The host "
+                "address is then visible to FOFA. BinaryEdge has its own switch. "
+                "Off = honour the campaign proxy. The kill switch still refuses "
+                "a direct hop.",
+    },
+    "CENSYS_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "Censys: Bypass Proxy",
+        "help": "On = query search.censys.io from this host, skipping the "
+                "campaign proxy. The host address is then visible to Censys. "
+                "Off = honour the campaign proxy. The kill switch still refuses "
+                "a direct hop.",
+    },
+    "BINARYEDGE_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "BinaryEdge: Bypass Proxy",
+        "help": "On = query api.binaryedge.io from this host, skipping the "
+                "campaign proxy. The host address is then visible to BinaryEdge. "
+                "Off = honour the campaign proxy. The kill switch still refuses "
+                "a direct hop.",
+    },
+    "GRAYHAT_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "GreyHat Warfare: Bypass Proxy",
+        "help": "On = query buckets.grayhatwarfare.com from this host, skipping "
+                "the campaign proxy. The host address is then visible to GreyHat. "
+                "Active bucket name guessing has its own switch. Off = honour the "
+                "campaign proxy. The kill switch still refuses a direct hop.",
+    },
+    "BUCKET_PROBE_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "Cloud bucket probes: Bypass Proxy",
+        "help": "On = probe AWS, GCS, and Azure bucket names from this host, "
+                "skipping the campaign proxy. The host address is then visible "
+                "to those providers. GreyHat has its own switch. Off = honour "
+                "the campaign proxy. The kill switch still refuses a direct hop.",
+    },
+    "THC_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "ip.thc.org: Bypass Proxy",
+        "help": "On = call ip.thc.org from this host, skipping the campaign "
+                "proxy. The host address is then visible to ip.thc.org. Target "
+                "probes and DNS stay on the campaign proxy. Off = honour the "
+                "campaign proxy. The kill switch still refuses a direct hop.",
+    },
+    "IPINFO_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "ipinfo.io: Bypass Proxy",
+        "help": "On = call ipinfo.io from this host, skipping the campaign "
+                "proxy. The host address is then visible to ipinfo. Off = honour "
+                "the campaign proxy. The kill switch still refuses a direct hop.",
+    },
+    "RDAP_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "RDAP: Bypass Proxy",
+        "help": "On = call the RDAP servers from this host, skipping the "
+                "campaign proxy. The host address is then visible to those "
+                "servers. Off = honour the campaign proxy. The kill switch still "
+                "refuses a direct hop.",
+    },
+    "CT_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "Certificate transparency: Bypass Proxy",
+        "help": "On = call CertKit and CertCreep (crt.sh and precert.ru) from "
+                "this host, skipping the campaign proxy. The host address is "
+                "then visible to those services. Off = honour the campaign "
+                "proxy. The kill switch still refuses a direct hop.",
+    },
+    "HH_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "HeadHunter (hh.ru): Bypass Proxy",
+        "help": "On = call hh.ru from this host, skipping the campaign proxy. "
+                "The host address is then visible to HeadHunter. Off = honour "
+                "the campaign proxy. The kill switch still refuses a direct hop.",
+    },
+    "TAVILY_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "Tavily: Bypass Proxy",
+        "help": "On = call api.tavily.com from this host, skipping the campaign "
+                "proxy. The host address is then visible to Tavily. A crawl of "
+                "the engagement target stays on the campaign proxy. Off = honour "
+                "the campaign proxy. The kill switch still refuses a direct hop.",
+    },
+    "SERP_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "Search engines: Bypass Proxy",
+        "help": "On = call SerpAPI, Bing, and DuckDuckGo from this host, "
+                "skipping the campaign proxy. The host address is then visible "
+                "to those engines. This path does not contact linkedin.com. "
+                "Off = honour the campaign proxy. The kill switch still refuses "
+                "a direct hop.",
+    },
+    "EDGAR_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "SEC EDGAR: Bypass Proxy",
+        "help": "On = call SEC EDGAR from this host, skipping the campaign "
+                "proxy. The host address is then visible to the SEC. Off = "
+                "honour the campaign proxy. The kill switch still refuses a "
+                "direct hop.",
+    },
+    "LINKEDIN_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "LinkedIn sidecar: Bypass Proxy",
+        "help": "On = the LinkedIn sidecar calls LinkedIn from its own host, "
+                "skipping the campaign proxy. That host's address is then "
+                "visible to LinkedIn. Off = the sidecar uses the campaign "
+                "proxy. The kill switch still refuses a direct hop.",
+    },
+    "MAIGRET_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "Maigret: Bypass Proxy",
+        "help": "On = Maigret and socid call those sites from the sidecar host, "
+                "skipping the campaign proxy. That host's address is then "
+                "visible to the sites. Off = the sidecar uses the campaign "
+                "proxy. The kill switch still refuses a direct hop.",
+    },
+    "NVD_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "NVD: Bypass Proxy",
+        "help": "On = call services.nvd.nist.gov from this host, skipping the "
+                "campaign proxy. The host address is then visible to NVD. Off = "
+                "honour the campaign proxy. The kill switch still refuses a "
+                "direct hop.",
+    },
+    "MITRE_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "MITRE ATT&CK download: Bypass Proxy",
+        "help": "On = download the ATT&CK bundle from this host, skipping the "
+                "campaign proxy. The host address is then visible to MITRE. A "
+                "bundle already on disk is not downloaded again. Off = honour "
+                "the campaign proxy. The kill switch still refuses a direct hop.",
+    },
+    "RUS_CORP_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "Russian corporate portals: Bypass Proxy",
+        "help": "On = call the Russian corporate-registry portals from this "
+                "host, skipping the campaign proxy. The host address is then "
+                "visible to those portals. Off = honour the campaign proxy. "
+                "The kill switch still refuses a direct hop.",
+    },
+    "RUS_LEAK_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "Russian leak databases: Bypass Proxy",
+        "help": "On = call the Russian leak databases from this host, skipping "
+                "the campaign proxy. The host address is then visible to those "
+                "services. Off = honour the campaign proxy. The kill switch "
+                "still refuses a direct hop.",
+    },
+    "TELEGRAM_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "Telegram OSINT bots: Bypass Proxy",
+        "help": "On = call the Telegram bot API from this host, skipping the "
+                "campaign proxy. The host address is then visible to Telegram. "
+                "Off = honour the campaign proxy. The kill switch still refuses "
+                "a direct hop.",
     },
     # --- Flare.io domain breach export (workflow 13) ---
     # The domain credential search is paged to completion; these bound how much
@@ -756,6 +1041,7 @@ SETTINGS_SPEC: Dict[str, Dict[str, Any]] = {
 
 # Panel section order. Anything not listed falls to the end alphabetically.
 GROUP_ORDER = [
+    "Third-party connections",
     "Organization",
     "Translation",
     "Russian Corporate Intelligence",
@@ -934,6 +1220,75 @@ def resolve_many(names: List[str]) -> Dict[str, Any]:
     """Resolve several settings against a single registry read."""
     stored = read_settings()
     return {n: resolve(n, stored) for n in names}
+
+
+class ModuleDisabled(RuntimeError):
+    """A third-party module was turned off in Configuration."""
+
+    def __init__(self, name: str, reason: str = ""):
+        self.name = name
+        self.reason = reason or module_skip_reason(name) or (
+            "%s disabled in Configuration — third-party connection skipped" % name
+        )
+        super().__init__(self.reason)
+
+
+def proxy_bypass(name: str, _stored: Optional[Dict[str, Any]] = None) -> bool:
+    """True when this vendor should skip the campaign proxy.
+
+    `name` is a stem (`FLARE`), the enable flag (`FLARE_ENABLED`), or the
+    bypass flag itself. Unknown names stay on the proxy. Default is off.
+    Reading never raises; a registry failure falls through to env, then off.
+    """
+    key = str(name or "")
+    if key.endswith("_ENABLED"):
+        key = key[: -len("_ENABLED")] + "_BYPASS_PROXY"
+    elif key and not key.endswith("_BYPASS_PROXY"):
+        key = key + "_BYPASS_PROXY"
+    if key not in SETTINGS_SPEC:
+        return False
+    try:
+        return resolve_int(key, _stored) != 0
+    except Exception:
+        return False
+
+
+def module_enabled(name: str, _stored: Optional[Dict[str, Any]] = None) -> bool:
+    """True unless this module is explicitly turned off.
+
+    Unknown names stay enabled: a typo in a caller must not drop a source.
+    A known 0/1 setting is off only when its effective value is 0. Reading
+    never raises; a registry failure falls through to env, then the default.
+    """
+    if name not in SETTINGS_SPEC:
+        return True
+    try:
+        return resolve_int(name, _stored) != 0
+    except Exception:
+        return True
+
+
+def module_skip_reason(name: str, _stored: Optional[Dict[str, Any]] = None) -> str:
+    """Empty when the module should run. A sentence when Configuration turned it off.
+
+    Unknown names and any lookup failure return '' so a typo or a down registry
+    does not drop a source. Never raises.
+    """
+    try:
+        if module_enabled(name, _stored):
+            return ""
+        spec = SETTINGS_SPEC.get(name) or {}
+        label = spec.get("label") or name
+        return "%s disabled in Configuration — third-party connection skipped" % label
+    except Exception:
+        return ""
+
+
+def require_module(name: str, _stored: Optional[Dict[str, Any]] = None) -> None:
+    """Raise ModuleDisabled when `name` is off. No-op when it is on or unknown."""
+    reason = module_skip_reason(name, _stored)
+    if reason:
+        raise ModuleDisabled(name, reason)
 
 
 def effective() -> List[Dict[str, Any]]:

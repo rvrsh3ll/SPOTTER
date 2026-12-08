@@ -105,9 +105,9 @@ class RusCorporateClient:
         max_requests: int = _DEFAULT_MAX_REQUESTS,
         max_seconds: int = _DEFAULT_MAX_SECONDS,
     ):
-        from spotter_proxy import coerce_remote_dns, proxies_dict
+        from spotter_proxy import coerce_remote_dns, module_proxies
         self.proxy_url = coerce_remote_dns((proxy_url or "").strip())
-        self.proxies = proxies_dict(self.proxy_url)
+        self.proxies = module_proxies("RUS_CORP", self.proxy_url)
         self.user_agent = (user_agent or "").strip() or _DEFAULT_WEB_UA
         self.timeout = timeout or _DEFAULT_TIMEOUT
         self.max_requests = max_requests
@@ -136,9 +136,25 @@ class RusCorporateClient:
         if msg not in self.errors:
             self.errors.append(msg)
 
+    def _disabled_reason(self) -> str:
+        cached = getattr(self, "_rus_disabled", None)
+        if cached is not None:
+            return cached
+        try:
+            import spotter_settings as _st
+            cached = _st.module_skip_reason("RUS_CORP_ENABLED")
+        except Exception:
+            cached = ""
+        self._rus_disabled = cached
+        return cached
+
     def _get(self, url: str, params: Optional[dict] = None,
              headers: Optional[dict] = None, source: str = "") -> Optional[requests.Response]:
         """GET with proxy fail-closed and budget tracking."""
+        why = self._disabled_reason()
+        if why:
+            self._note(why)
+            return None
         if self.budget_exhausted():
             self._note(f"{source}: budget exhausted before request")
             return None
@@ -163,6 +179,10 @@ class RusCorporateClient:
               json_data: Optional[dict] = None, headers: Optional[dict] = None,
               source: str = "") -> Optional[requests.Response]:
         """POST with proxy fail-closed and budget tracking."""
+        why = self._disabled_reason()
+        if why:
+            self._note(why)
+            return None
         if self.budget_exhausted():
             self._note(f"{source}: budget exhausted before request")
             return None

@@ -1420,6 +1420,10 @@ section's **Reveal & export all** button re-fetches Flare-only with
 for viewing and the card's CSV/HTML/PDF export only, and is **never written back
 to `s.domainRecon`**. This mirrors the dossier's per-target unmask.
 
+Turn the whole Flare connection off from Configuration → *Third-party connections* → Flare.io (`FLARE_ENABLED=0`). Domain recon, individual ingest, and Super-Enrich then skip api.flare.io and say the module was disabled, instead of reporting that the domain had no credentials. The same panel gates the other third-party modules (Shodan, FOFA, Censys, Tavily, EDGAR, NVD, and the rest). Every switch defaults to on, and a value saved in the panel wins over the `.env` pin of the same name.
+
+Each of those vendors also has a *Bypass Proxy* switch under Configuration → *OSINT egress*. Off is the default, so the call keeps using the campaign proxy. On sends that one vendor's traffic from this host; the host address is then visible to the vendor. Censys does not follow the Shodan switch, and BinaryEdge does not follow the FOFA switch. Target probes and DNS stay on the campaign proxy. The kill switch still refuses the direct hop.
+
 Tuning (Configuration panel → *Flare breach export*, or `.env`):
 
 | Knob | Default | What it bounds |
@@ -3176,7 +3180,7 @@ social or super enrichment, tech enrichment, Flare ingest, Russian corporate int
 egress check unless the saved proxy is up. Established means managed Tor is bootstrapped, the managed
 SSH tunnel is running, or an external proxy endpoint is filled in. `127.0.0.1` and `localhost` do not
 count. The workflows then refuse an external request that would leave without that proxy, including a
-Shodan or FOFA Bypass Proxy direct hop. Maigret and LinkedIn answer HTTP 409 when the flag is set and
+Bypass Proxy direct hop. Maigret and LinkedIn answer HTTP 409 when the flag is set and
 no proxy URL was sent. Site Clone also requires Respect OPSEC, so a proxied clone with that toggle off
 is refused. The egress check reports an error when the proxy is not accepting connections, and it does
 not call an IP service. Internal calls (the graph, n8n, and the sidecars) still run.

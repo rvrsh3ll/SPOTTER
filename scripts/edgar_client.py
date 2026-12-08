@@ -65,6 +65,8 @@ under that and caps total requests per run.
 
 Environment:
     EDGAR_ENABLED        1 to query EDGAR                  (default: 1)
+                         Configuration → Third-party connections wins over .env.
+                         0 skips the request and says the module was disabled.
     EDGAR_USER_AGENT     "AppName (contact@email)"         (default: a SPOTTER id)
     EDGAR_TIMEOUT        per-request seconds               (default: 20)
     EDGAR_MAX_REQUESTS   per run                           (default: 12)
@@ -235,9 +237,9 @@ class EdgarClient:
         self.user_agent = (user_agent
                            or os.environ.get("EDGAR_USER_AGENT", "").strip()
                            or _DEFAULT_UA)
-        from spotter_proxy import coerce_remote_dns, proxies_dict
+        from spotter_proxy import coerce_remote_dns, module_proxies
         self.proxy_url = coerce_remote_dns((proxy_url or "").strip())
-        self.proxies = proxies_dict(self.proxy_url)
+        self.proxies = module_proxies("EDGAR", self.proxy_url)
         self.timeout = timeout or _as_int(os.environ.get("EDGAR_TIMEOUT"), _DEFAULT_TIMEOUT)
         self.max_requests = (max_requests
                              or _as_int(os.environ.get("EDGAR_MAX_REQUESTS"), _DEFAULT_MAX_REQUESTS))
@@ -272,6 +274,16 @@ class EdgarClient:
             self.errors.append(msg)
 
     def _fetch_once(self, url: str, accept: str) -> requests.Response:
+        cached = getattr(self, "_edgar_disabled", None)
+        if cached is None:
+            try:
+                import spotter_settings as _st
+                cached = _st.module_skip_reason("EDGAR_ENABLED")
+            except Exception:
+                cached = ""
+            self._edgar_disabled = cached
+        if cached:
+            raise EdgarError(cached)
         gap = time.time() - self._last
         if gap < _REQUEST_DELAY:
             time.sleep(_REQUEST_DELAY - gap)

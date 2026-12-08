@@ -81,7 +81,18 @@ def nvd_lookup_status(api_key: Optional[str] = None) -> Dict[str, Any]:
         "api_key_configured": has_key,
         "min_interval_seconds": interval,
     }
-    if not has_key:
+    disabled = ""
+    try:
+        import spotter_settings as _st
+        disabled = _st.module_skip_reason("NVD_ENABLED")
+    except Exception:
+        disabled = ""
+    if disabled:
+        status["caveat"] = (
+            "NVD disabled in Configuration — CVE lookups are skipped and an empty "
+            "result is not stored as a clean product."
+        )
+    elif not has_key:
         status["caveat"] = (
             "NVD_API_KEY is not configured; CVE lookups are limited to one "
             "request every 6 seconds and large enrichment runs can take a long time."

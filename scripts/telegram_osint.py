@@ -74,9 +74,9 @@ class TelegramOSINTClient:
         max_wait: int = _DEFAULT_MAX_WAIT,
     ):
         self.bot_token = (bot_token or os.environ.get("TELEGRAM_BOT_TOKEN", "")).strip()
-        from spotter_proxy import coerce_remote_dns, proxies_dict
+        from spotter_proxy import coerce_remote_dns, module_proxies
         self.proxy_url = coerce_remote_dns((proxy_url or "").strip())
-        self.proxies = proxies_dict(self.proxy_url)
+        self.proxies = module_proxies("TELEGRAM", self.proxy_url)
         self.timeout = timeout or _DEFAULT_TIMEOUT
         self.poll_timeout = poll_timeout
         self.max_wait = max_wait
@@ -93,6 +93,17 @@ class TelegramOSINTClient:
         """Make a Telegram Bot API call."""
         if not self._api_base:
             self._note("telegram: no bot token configured")
+            return None
+        cached = getattr(self, "_tg_disabled", None)
+        if cached is None:
+            try:
+                import spotter_settings as _st
+                cached = _st.module_skip_reason("TELEGRAM_ENABLED")
+            except Exception:
+                cached = ""
+            self._tg_disabled = cached
+        if cached:
+            self._note(cached)
             return None
         url = f"{self._api_base}/{method}"
         try:

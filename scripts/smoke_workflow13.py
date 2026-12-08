@@ -1308,6 +1308,40 @@ def main() -> None:
     assert_true((fofa_bypass.get("fofa_status") or {}).get("bypass_proxy") is True,
                 "fofa_status.bypass_proxy must be true when the toggle is on",
                 fofa_bypass.get("fofa_status"))
+
+    ipinfo_bypass, ipinfo_reqs, _ = run_smoke_case(
+        code, payload, extra_settings={"IPINFO_BYPASS_PROXY": 1})
+    ipinfo_gets = [g for g in ipinfo_reqs["gets"] if urlparse(g["url"]).netloc == "ipinfo.io"]
+    assert_true(ipinfo_gets and all(g["kwargs"].get("proxies") == {} for g in ipinfo_gets),
+                "ipinfo Bypass Proxy must send an empty proxies dict", ipinfo_gets)
+    doh_still = [g for g in ipinfo_reqs["gets"] if urlparse(g["url"]).netloc == "dns.google"]
+    assert_true(doh_still and all(
+        g["kwargs"].get("proxies", {}).get("https") == "socks5h://proxy.local:1080"
+        for g in doh_still),
+                "DNS stays on the campaign proxy when ipinfo bypasses it", doh_still)
+    shodan_still = [g for g in ipinfo_reqs["gets"]
+                    if urlparse(g["url"]).netloc == "api.shodan.io"]
+    assert_true(shodan_still and all(
+        g["kwargs"].get("proxies", {}).get("https") == "socks5h://proxy.local:1080"
+        for g in shodan_still),
+                "Shodan stays on the campaign proxy when only ipinfo bypasses it",
+                shodan_still)
+
+    censys_bypass, censys_reqs, _ = run_smoke_case(
+        code, payload,
+        extra_settings={"CENSYS_BYPASS_PROXY": 1},
+        extra_env={"CENSYS_API_ID": "smoke-id", "CENSYS_API_SECRET": "smoke-secret"})
+    censys_gets = [g for g in censys_reqs["gets"]
+                   if urlparse(g["url"]).netloc == "search.censys.io"]
+    assert_true(censys_gets and all(g["kwargs"].get("proxies") == {} for g in censys_gets),
+                "Censys Bypass Proxy must send an empty proxies dict on its own",
+                censys_gets)
+    shodan_with_censys = [g for g in censys_reqs["gets"]
+                          if urlparse(g["url"]).netloc == "api.shodan.io"]
+    assert_true(shodan_with_censys and all(
+        g["kwargs"].get("proxies", {}).get("https") == "socks5h://proxy.local:1080"
+        for g in shodan_with_censys),
+                "the Shodan switch no longer carries Censys", shodan_with_censys)
     assert_true(all((g["kwargs"].get("headers") or {}).get("User-Agent") == "SPOTTER-Smoke/1.0"
                     for g in shodan_gets),
                 "Shodan lookups must send the campaign user-agent", shodan_gets)
@@ -1483,6 +1517,32 @@ def main() -> None:
     assert_true("shodan_api_status" not in flare_only,
                 "shodan_api_status must be pruned alongside the other shodan_* keys",
                 sorted(flare_only))
+    # The Configuration switch has to stop the request. A flare-only run with
+    # a key still set must not touch api.flare.io, and must say why the card
+    # is empty. Pruning stays the same: the source was selected, then gated.
+    disabled_flare, disabled_reqs, _ = run_smoke_case(
+        code, dict(payload, sources=["flare"]),
+        extra_settings={"FLARE_ENABLED": 0},
+        extra_env={"FLARE_API_KEY": "fake-flare-key"},
+    )
+    _flare_hits = [
+        item.get("url") for item in
+        list(disabled_reqs.get("posts") or []) + list(disabled_reqs.get("gets") or [])
+        if "api.flare.io" in str(item.get("url") or "")
+    ]
+    assert_true(not _flare_hits,
+                "FLARE_ENABLED=0 must not call api.flare.io", _flare_hits)
+    assert_true(
+        any("Flare.io disabled in Configuration" in str(e)
+            for e in (disabled_flare.get("errors") or [])),
+        "a disabled Flare run must say the module was disabled",
+        disabled_flare.get("errors"))
+    assert_true("FLARE_ENABLED" in (disabled_flare.get("modules_disabled") or []),
+                "modules_disabled must name Flare",
+                disabled_flare.get("modules_disabled"))
+    assert_true("technologies" not in disabled_flare,
+                "disabling Flare must not change source pruning",
+                sorted(disabled_flare))
     assert_true("shodan_api_status" in result,
                 "shodan_api_status must be present on a run that included Shodan",
                 sorted(result))

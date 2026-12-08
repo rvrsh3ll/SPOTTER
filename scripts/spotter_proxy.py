@@ -18,7 +18,7 @@ PySocks resolves the target name on this host for the forms without the `h`/`a`.
 through `requests` in this process. Internal compose names, loopback, and
 private addresses are left alone. An empty proxy is a no-op: a campaign that
 did not ask to be proxied stays direct. Callers that must skip the campaign
-proxy (Shodan/FOFA Bypass Proxy) pass `proxies={}` — an omitted or other
+proxy (Configuration → OSINT egress → Bypass Proxy) pass `proxies={}` — an omitted or other
 value is overwritten.
 
 `kill_switch` changes that. While it is set, an external URL with no proxy,
@@ -99,6 +99,28 @@ def coerce_remote_dns(url: Optional[str]) -> str:
     if scheme in ("socks5h", "socks4a"):
         return scheme + ":" + rest
     return raw
+
+
+def module_proxies(stem: str, proxy_url: Optional[str] = None) -> Optional[Dict[str, str]]:
+    """Proxies dict for one third-party vendor.
+
+    `stem` is `FLARE`, `FLARE_ENABLED`, or `FLARE_BYPASS_PROXY`. When that
+    vendor's Bypass Proxy switch is on and a proxy would otherwise be used,
+    returns {} so the egress guard leaves the call direct. The kill switch
+    still refuses that empty dict. No proxy, or the switch off, returns the
+    normal dict (None when there is nothing to attach). Unknown stems stay
+    on the proxy. Never raises.
+    """
+    url = "" if proxy_url is None else str(proxy_url)
+    base = proxies_dict(url)
+    if not base:
+        return None
+    try:
+        import spotter_settings as st
+        bypass = bool(st.proxy_bypass(stem))
+    except Exception:
+        return base
+    return {} if bypass else base
 
 
 def proxies_dict(proxy_url: Optional[str] = None, *, explicit: Optional[str] = None) -> Optional[Dict[str, str]]:
@@ -281,7 +303,7 @@ def install_egress_guard(
 
     With the kill switch on, an external URL raises `EgressBlocked` when
     no proxy was given, the proxy port is closed, or the caller passed
-    `proxies={}` (the Shodan/FOFA bypass). The request is not sent.
+    `proxies={}` (a vendor Bypass Proxy switch). The request is not sent.
 
     Each n8n code node runs in its own subprocess, so the patch does not
     leak into the next workflow.
@@ -315,7 +337,7 @@ def install_egress_guard(
         kill = bool(getattr(session_cls, "_spotter_kill_switch", False))
         reason = getattr(session_cls, "_spotter_proxy_block", "") or ""
         # An explicit empty dict is the operator bypass (Configuration →
-        # Shodan/FOFA Bypass Proxy). The kill switch closes that hole: a
+        # OSINT egress → Bypass Proxy). The kill switch closes that hole: a
         # direct hop is the leak the switch exists to stop. Omitting
         # proxies, or passing the campaign dict, is forced onto the proxy
         # so a forgotten kwargs cannot leak the host IP.

@@ -47,6 +47,11 @@ class Scenario:
     # None means a body-less run: the old daily schedule. That must return
     # before the token request instead of adopting a campaign.
     sketch_id: str | None = "smoke-sketch"
+    # False is Configuration → Flare.io off. The token request must not be sent.
+    flare_enabled: bool = True
+    # True plus a campaign proxy: Flare calls leave with proxies={}.
+    flare_bypass: bool = False
+    with_proxy: bool = False
 
 
 SCENARIOS: Dict[str, Scenario] = {
@@ -58,6 +63,8 @@ SCENARIOS: Dict[str, Scenario] = {
     "flowsint_connection_error": Scenario(name="flowsint_connection_error", reader_failure="connection_error"),
     "flowsint_neo4j_error": Scenario(name="flowsint_neo4j_error", reader_failure="neo4j_error"),
     "no_campaign": Scenario(name="no_campaign", sketch_id=None),
+    "flare_disabled": Scenario(name="flare_disabled", flare_enabled=False),
+    "flare_bypass": Scenario(name="flare_bypass", flare_bypass=True, with_proxy=True),
 }
 
 
@@ -94,10 +101,12 @@ def build_fake_requests_module(scenario: Scenario) -> Tuple[types.ModuleType, Di
     )
     mod.exceptions = exceptions_ns
 
-    def post(url: str, headers: Dict[str, str] | None = None, json: Dict[str, Any] | None = None, timeout: int = 0):
+    def post(url: str, headers: Dict[str, str] | None = None, json: Dict[str, Any] | None = None,
+             timeout: int = 0, **kw: Any):
         del headers, timeout
         if url.endswith("/tokens/generate"):
             state["token_calls"] += 1
+            state["token_proxies"] = kw.get("proxies", None)
             if scenario.auth_timeout:
                 raise Timeout("simulated auth timeout")
             if scenario.auth_status >= 400:
@@ -110,6 +119,7 @@ def build_fake_requests_module(scenario: Scenario) -> Tuple[types.ModuleType, Di
 
         if "/astp/v2/credentials/_search" in url:
             state["search_calls"] += 1
+            state["search_proxies"] = kw.get("proxies", None)
             if scenario.search_timeout:
                 raise Timeout("simulated search timeout")
             if scenario.search_status >= 400:
@@ -314,18 +324,55 @@ def run_pipeline(scenario: Scenario, code_nodes: Dict[str, str]) -> Tuple[Dict[s
         "FLOWSINT_SKETCH_ID": "smoke-sketch",
         "FLARE_API_KEY": None if scenario.missing_api_key else "smoke-key",
     }
+    if not scenario.flare_enabled:
+        env["FLARE_ENABLED"] = "0"
+    if scenario.flare_bypass:
+        env["FLARE_BYPASS_PROXY"] = "1"
 
     fetch_json: Dict[str, Any] | None = None
     search_json: Dict[str, Any] | None = None
     import_json: Dict[str, Any] | None = None
     pipeline_error: Exception | None = None
 
-    with patched_modules({"requests": fake_requests, "flowsint_client": fake_fc}):
+    # Stub settings for every scenario. A real import reads Neo4j, and a live
+    # override of 1 would hide a disabled-Flare failure.
+    fake_settings = types.ModuleType("spotter_settings")
+
+    def _module_enabled(name, _stored=None):
+        if str(name) != "FLARE_ENABLED":
+            return True
+        raw = os.environ.get("FLARE_ENABLED")
+        if raw is None or str(raw).strip() == "":
+            return True
+        return str(raw).strip().lower() not in ("0", "false", "no", "off")
+
+    def _proxy_bypass(name, _stored=None):
+        key = str(name)
+        if key.endswith("_ENABLED"):
+            key = key[: -len("_ENABLED")] + "_BYPASS_PROXY"
+        elif not key.endswith("_BYPASS_PROXY"):
+            key = key + "_BYPASS_PROXY"
+        return str(os.environ.get(key, "")).strip().lower() in ("1", "true", "yes", "on")
+
+    fake_settings.module_enabled = _module_enabled  # type: ignore[attr-defined]
+    fake_settings.proxy_bypass = _proxy_bypass  # type: ignore[attr-defined]
+
+    with patched_modules({
+        "requests": fake_requests,
+        "flowsint_client": fake_fc,
+        "spotter_settings": fake_settings,
+    }):
         with patched_env(env):
             try:
                 body: Dict[str, Any] = {}
                 if scenario.sketch_id is not None:
                     body["sketch_id"] = scenario.sketch_id
+                if scenario.with_proxy:
+                    body["proxy"] = {
+                        "enabled": True,
+                        "type": "socks",
+                        "socks_url": "socks5h://proxy.local:1080",
+                    }
                 fetch_items = run_n8n_python_code(
                     code_nodes["Fetch Individuals + Flare Auth"], [{"json": body}]
                 )
@@ -358,6 +405,11 @@ def validate_scenario(
         assert_true(fetch_json.get("auth_status") == "ok", "auth_ok: fetch auth_status should be ok")
         assert_true(search_json.get("search_status") in {"ok", "partial_with_errors", "ok_no_targets"}, "auth_ok: unexpected search_status")
         assert_true("status" in import_json, "auth_ok: import status missing")
+        req = (state or {}).get("requests") or {}
+        assert_true(req.get("token_calls", 0) > 0, "auth_ok: token request must be sent")
+        assert_true(req.get("token_proxies") is None, "auth_ok: token request must omit the proxies kwarg")
+        assert_true(req.get("search_calls", 0) > 0, "auth_ok: search must be sent")
+        assert_true(req.get("search_proxies") is None, "auth_ok: search must omit the proxies kwarg")
         return
 
     if name == "auth_403":
@@ -391,6 +443,33 @@ def validate_scenario(
         req = (state or {}).get("requests") or {}
         assert_true(req.get("token_calls") == 0, "no_campaign: token request must not be sent")
         assert_true(req.get("search_calls") == 0, "no_campaign: credential search must not be sent")
+        return
+
+    if name == "flare_bypass":
+        req = (state or {}).get("requests") or {}
+        assert_true(pipeline_error is None, f"flare_bypass: pipeline raised {pipeline_error!r}")
+        assert_true(fetch_json.get("auth_status") == "ok", "flare_bypass: auth should succeed")
+        assert_true(fetch_json.get("flare_bypass") is True, "flare_bypass: fetch should mark the direct hop")
+        assert_true(req.get("token_calls", 0) > 0, "flare_bypass: token request must be sent")
+        assert_true(req.get("token_proxies") == {}, "flare_bypass: token request must skip the proxy")
+        assert_true(req.get("search_calls", 0) > 0, "flare_bypass: search must be sent")
+        assert_true(req.get("search_proxies") == {}, "flare_bypass: search must skip the proxy")
+        return
+
+    if name == "flare_disabled":
+        assert_true(pipeline_error is None, f"flare_disabled: pipeline raised {pipeline_error!r}")
+        assert_true(fetch_json.get("auth_status") == "skipped", "flare_disabled: auth should be skipped")
+        assert_true(fetch_json.get("auth_error_type") == "disabled", "flare_disabled: auth_error_type")
+        assert_true(
+            "disabled in Configuration" in str(fetch_json.get("auth_error") or ""),
+            "flare_disabled: auth_error should name Configuration, got "
+            + repr(fetch_json.get("auth_error")),
+        )
+        assert_true(search_json.get("search_status") == "skipped_auth_error",
+                    "flare_disabled: search should not run")
+        req = (state or {}).get("requests") or {}
+        assert_true(req.get("token_calls") == 0, "flare_disabled: token request must not be sent")
+        assert_true(req.get("search_calls") == 0, "flare_disabled: credential search must not be sent")
         return
 
     if name in {"flowsint_timeout", "flowsint_connection_error", "flowsint_neo4j_error"}:

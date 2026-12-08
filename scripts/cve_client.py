@@ -27,6 +27,10 @@ import requests
 from spotter_cache import ensure_cache_path
 
 
+class _NvdDisabled(Exception):
+    """NVD is off. Callers must not cache the empty result as a clean product."""
+
+
 NVD_BASE_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 DEFAULT_CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".spotter-cache")
 
@@ -40,9 +44,9 @@ class CVEClient:
     ):
         self.api_key = api_key or os.environ.get("NVD_API_KEY")
         self.cache_dir = cache_dir or os.environ.get("SPOTTER_CACHE_DIR") or DEFAULT_CACHE_DIR
-        from spotter_proxy import coerce_remote_dns, proxies_dict
+        from spotter_proxy import coerce_remote_dns, module_proxies
         self.proxy_url = coerce_remote_dns(self._resolve_proxy(proxy_url))
-        self.proxies = proxies_dict(self.proxy_url)
+        self.proxies = module_proxies("NVD", self.proxy_url)
         os.makedirs(self.cache_dir, exist_ok=True)
         ensure_cache_path(self.cache_dir, is_dir=True)
         self.db_path = os.path.join(self.cache_dir, "cve_cache.db")
@@ -145,7 +149,21 @@ class CVEClient:
         out.sort(key=score_of, reverse=True)
         return out
 
+    def _nvd_disabled(self) -> str:
+        cached = getattr(self, "_nvd_skip_reason", None)
+        if cached is not None:
+            return cached
+        try:
+            import spotter_settings as _st
+            cached = _st.module_skip_reason("NVD_ENABLED")
+        except Exception:
+            cached = ""
+        self._nvd_skip_reason = cached
+        return cached
+
     def _fetch(self, params: Dict[str, Any]) -> List[Dict[str, Any]]:
+        if self._nvd_disabled():
+            raise _NvdDisabled(self._nvd_disabled())
         headers = {"Accept": "application/json"}
         if self.api_key:
             headers["apiKey"] = self.api_key
@@ -229,7 +247,10 @@ class CVEClient:
         }
         if exact_phrase:
             params["keywordExactMatch"] = ""      # valueless flag parameter
-        results = self._fetch(params)
+        try:
+            results = self._fetch(params)
+        except _NvdDisabled:
+            return []
 
         # An exact phrase that matches nothing is common for a versioned or
         # vendor-prefixed name ("Micro Focus RUMBA Terminal Emulator"). Fall back
@@ -255,7 +276,10 @@ class CVEClient:
             return cached[:limit]
 
         params = {"cpeName": cpe, "resultsPerPage": max(min(self._SORT_WINDOW, 2000), limit)}
-        results = self._fetch(params)
+        try:
+            results = self._fetch(params)
+        except _NvdDisabled:
+            return []
         self._set_cache("cpe", cpe, results)
         return results[:limit]
 
@@ -279,7 +303,10 @@ class CVEClient:
             "virtualMatchString": cpe_prefix,
             "resultsPerPage": max(min(self._SORT_WINDOW, 2000), limit),
         }
-        results = self._fetch(params)
+        try:
+            results = self._fetch(params)
+        except _NvdDisabled:
+            return []
         self._set_cache("cpe_virtual", cpe_prefix, results)
         return results[:limit]
 
@@ -321,7 +348,10 @@ class CVEClient:
             return cached[0] if cached else None
 
         params = {"cveId": cve_id}
-        results = self._fetch(params)
+        try:
+            results = self._fetch(params)
+        except _NvdDisabled:
+            return None
         self._set_cache("id", cve_id, results)
         return results[0] if results else None
 

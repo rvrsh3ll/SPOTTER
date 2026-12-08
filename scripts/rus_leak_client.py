@@ -94,9 +94,9 @@ class RusLeakClient:
         max_seconds: int = _DEFAULT_MAX_SECONDS,
         reveng_api_key: str = "",
     ):
-        from spotter_proxy import coerce_remote_dns, proxies_dict
+        from spotter_proxy import coerce_remote_dns, module_proxies
         self.proxy_url = coerce_remote_dns((proxy_url or "").strip())
-        self.proxies = proxies_dict(self.proxy_url)
+        self.proxies = module_proxies("RUS_LEAK", self.proxy_url)
         self.user_agent = (user_agent or "").strip() or _DEFAULT_WEB_UA
         self.timeout = timeout or _DEFAULT_TIMEOUT
         self.max_requests = max_requests
@@ -121,8 +121,24 @@ class RusLeakClient:
         if msg not in self.errors:
             self.errors.append(msg)
 
+    def _disabled_reason(self) -> str:
+        cached = getattr(self, "_leak_disabled", None)
+        if cached is not None:
+            return cached
+        try:
+            import spotter_settings as _st
+            cached = _st.module_skip_reason("RUS_LEAK_ENABLED")
+        except Exception:
+            cached = ""
+        self._leak_disabled = cached
+        return cached
+
     def _get(self, url: str, params: Optional[dict] = None,
              headers: Optional[dict] = None, source: str = "") -> Optional[requests.Response]:
+        why = self._disabled_reason()
+        if why:
+            self._note(why)
+            return None
         if self.budget_exhausted():
             self._note(f"{source}: budget exhausted")
             return None
@@ -143,6 +159,10 @@ class RusLeakClient:
 
     def _post(self, url: str, json_data: Optional[dict] = None,
               headers: Optional[dict] = None, source: str = "") -> Optional[requests.Response]:
+        why = self._disabled_reason()
+        if why:
+            self._note(why)
+            return None
         if self.budget_exhausted():
             self._note(f"{source}: budget exhausted")
             return None

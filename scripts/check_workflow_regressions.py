@@ -971,6 +971,15 @@ def run_checks() -> List[str]:
     require_contains("13", "OSINT proxy bypass", n13, "FOFA_PROXIES = {}", failures)
     require_contains("13", "OSINT proxy bypass", n13, "proxies=SHODAN_PROXIES", failures)
     require_contains("13", "OSINT proxy bypass", n13, "proxies=FOFA_PROXIES", failures)
+    require_contains("13", "OSINT proxy bypass", n13, "CENSYS_PROXIES", failures)
+    require_contains("13", "OSINT proxy bypass", n13, "proxies=CENSYS_PROXIES", failures)
+    require_contains("13", "OSINT proxy bypass", n13, "BINARYEDGE_PROXIES", failures)
+    require_contains("13", "OSINT proxy bypass", n13, "FLARE_PROXIES", failures)
+    require_contains("13", "OSINT proxy bypass", n13, "proxies=RDAP_PROXIES", failures)
+    require_contains("13", "OSINT proxy bypass", n13, "proxies=CT_PROXIES", failures)
+    require_contains("13", "OSINT proxy bypass", n13, "proxies=THC_API_PROXIES", failures)
+    require_contains("13", "OSINT proxy bypass", n13, "proxies=IPINFO_PROXIES", failures)
+    require_contains("13", "OSINT proxy bypass", n13, "proxies=GRAYHAT_PROXIES", failures)
 
     # ── Perimeter technologies ───────────────────────────────────────────────
     # WF13 must create first-class Technology nodes from perimeter recon. Before

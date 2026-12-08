@@ -88,12 +88,67 @@ def test_ru_tld_is_precert_only() -> None:
     check(result["records"][0]["sources"] == ["precert"], "the retained row must be marked precert")
 
 
+def test_bypass_proxy_stays_on_requests() -> None:
+    """An empty proxies dict must reach requests so the kill switch can refuse it."""
+    import requests
+    import urllib.request
+    from spotter_proxy import EgressBlocked, install_egress_guard
+
+    calls: list[dict[str, Any]] = []
+
+    def fake_get(url, headers=None, proxies=None, timeout=None):
+        calls.append({"url": url, "proxies": proxies})
+
+        class Response:
+            status_code = 200
+            text = '[{"name_value": "a.example.com", "not_before": "2026-01-01", "not_after": "2027-01-01"}]'
+            reason = "OK"
+            headers: dict[str, str] = {}
+            content = b"[]"
+
+        return Response()
+
+    def refuse_urllib(*_args, **_kwargs):
+        raise AssertionError("a bypass hop must not use urllib")
+
+    original_get = requests.get
+    original_request = requests.Session.request
+    original_opener = urllib.request.build_opener
+    requests.get = fake_get
+    urllib.request.build_opener = refuse_urllib
+    try:
+        out = certcreep.request_json(
+            "https://crt.sh/?q=example.com&output=json",
+            timeout=1, retries=1, user_agent="smoke", proxies={},
+        )
+        check(calls and calls[0]["proxies"] == {}, "empty proxies must be passed to requests")
+        check(isinstance(out, list), "the requests path must return the JSON body")
+
+        # The guard wraps Session.request. The fake get above never reaches it.
+        requests.get = original_get
+        install_egress_guard(requests, None, kill_switch=True)
+        try:
+            certcreep.request_json(
+                "https://crt.sh/?q=example.com&output=json",
+                timeout=1, retries=1, user_agent="smoke", proxies={},
+            )
+        except EgressBlocked:
+            pass
+        else:
+            raise AssertionError("the kill switch must refuse a direct certificate-transparency hop")
+    finally:
+        requests.get = original_get
+        requests.Session.request = original_request
+        urllib.request.build_opener = original_opener
+
+
 def main() -> int:
     test_scope_metadata_and_deduplication()
     test_idn_and_cap()
     test_failure_is_structured()
     test_state_boundaries()
     test_ru_tld_is_precert_only()
+    test_bypass_proxy_stays_on_requests()
     print("PASS: certcreep offline contract")
     return 0
 

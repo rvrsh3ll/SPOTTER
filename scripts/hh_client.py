@@ -197,9 +197,9 @@ class HHClient:
         self.requested_mode = requested
         self.mode = self._resolve_mode(requested)
 
-        from spotter_proxy import coerce_remote_dns, proxies_dict
+        from spotter_proxy import coerce_remote_dns, module_proxies
         self.proxy_url = coerce_remote_dns((proxy_url or "").strip())
-        self.proxies = proxies_dict(self.proxy_url)
+        self.proxies = module_proxies("HH", self.proxy_url)
         # The operator's opsec UA wins on the scrape path only if they set one;
         # the API path has its own mandatory header with a different format.
         self.user_agent = (user_agent or "").strip()
@@ -247,8 +247,23 @@ class HHClient:
         if msg not in self.errors:
             self.errors.append(msg)
 
+    def _disabled_reason(self) -> str:
+        cached = getattr(self, "_hh_disabled", None)
+        if cached is not None:
+            return cached
+        try:
+            import spotter_settings as _st
+            cached = _st.module_skip_reason("HH_ENABLED")
+        except Exception:
+            cached = ""
+        self._hh_disabled = cached
+        return cached
+
     def _get(self, url: str, headers: Dict[str, str], params: Optional[dict] = None) -> requests.Response:
         """One HTTP GET, budgeted, proxied, and fail-closed on proxy failure."""
+        why = self._disabled_reason()
+        if why:
+            raise HHError(why)
         if self.budget_exhausted():
             raise HHError("hh.ru budget exhausted (request or time cap reached)")
         self._requests_made += 1
@@ -313,6 +328,9 @@ class HHClient:
         return ua
 
     def _ensure_token(self) -> str:
+        why = self._disabled_reason()
+        if why:
+            raise HHError(why)
         if self._token:
             return self._token
         if self.app_token:

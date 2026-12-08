@@ -286,6 +286,12 @@ def request_json(
     proxies: dict[str, str] | None = None,
     no_retry: tuple[int, ...] = (),
 ) -> Any:
+    # {} is the Bypass Proxy sentinel. urllib would leave this hop outside
+    # the egress guard, so the kill switch could not refuse it.
+    if proxies == {}:
+        return _request_json_via_requests(
+            url, timeout, retries, user_agent, {}, no_retry
+        )
     forced = _socks_proxies(proxies)
     if forced is not None:
         return _request_json_via_requests(url, timeout, retries, user_agent, forced, no_retry)
@@ -403,6 +409,19 @@ def collect(
     apex = to_ascii_domain(domain)
     if not apex or "." not in apex:
         raise ValueError("domain must be an apex domain")
+    try:
+        import spotter_settings as _st
+        _ct_skip = _st.module_skip_reason("CT_ENABLED")
+    except Exception:
+        _ct_skip = ""
+    if _ct_skip:
+        return {
+            "domain": apex,
+            "records": [],
+            "count": 0,
+            "truncated": False,
+            "errors": [_ct_skip],
+        }
     source = source_for_domain(apex, source)
     loaders = {
         "crtsh": crtsh_rows,

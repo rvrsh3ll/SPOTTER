@@ -2177,7 +2177,7 @@ ROE: No destructive actions. C2 callbacks limited to business hours. Notify clie
         Applies to the saved proxy profile, on this browser, across campaigns.
         While the switch is on, domain recon, enrichment, site clone, and the egress
         check leave only through a proxy that is up. A closed proxy is refused.
-        Shodan and FOFA Bypass Proxy does not open a direct hop while the switch is armed.
+        A Bypass Proxy switch does not open a direct hop while the kill switch is armed.
       </span>
 
       <div class="sh">Infrastructure</div>
@@ -3206,7 +3206,7 @@ ROE: No destructive actions. C2 callbacks limited to business hours. Notify clie
     <div class="ilm-hdr">
       <div>
         <div class="ilm-title">Configuration</div>
-        <div class="ilm-meta">Runtime limits for analysis and scanning workflows</div>
+        <div class="ilm-meta">Runtime limits and third-party connection switches</div>
       </div>
       <button class="ilm-close" onclick="closeConfig()" title="Close">&times;</button>
     </div>
@@ -18296,7 +18296,7 @@ function buildDomainReconReport(data) {
         b.credential_value != null && b.credential_value !== '' ? String(b.credential_value)
           : (b.has_credential ? `[masked — ${b.credential_length || 0} chars]` : '')]) });
   }
-  if (!flBlocks.length) flBlocks.push({ type: 'note', text: 'No exposed credentials found for this domain' });
+  if (!flBlocks.length) flBlocks.push({ type: 'note', text: _flareSkipNote(data) });
   sections.push({ key: 'flare', title: 'Flare.io · Domain Breach Intel', blocks: flBlocks });
 
   // Credential-to-user relationships
@@ -21406,6 +21406,15 @@ function _fxThSort(col, label, style) {
 /* The WF13 half, lifted out of renderDomainRecon. Verbatim except that the
    non-admin credential_matches list is no longer rendered as its own people
    list — those rows feed the joined table instead of being a second one. */
+function _flareSkipNote(data) {
+  const errs = (data && data.errors) || [];
+  if (errs.some(e => /disabled in Configuration/i.test(String(e)) && /flare/i.test(String(e))))
+    return 'Flare.io disabled in Configuration — breach search skipped';
+  if (errs.some(e => /FLARE_API_KEY not set/i.test(String(e))))
+    return 'FLARE_API_KEY not set in n8n environment — breach search skipped';
+  return 'No exposed credentials found for this domain';
+}
+
 function _fxDomainBlocks(data) {
   data = data || {};
   const domain = data.domain || '—';
@@ -21426,9 +21435,7 @@ function _fxDomainBlocks(data) {
       <span class="dr-lbl">Promoted to targets</span>
       <span class="dr-val" style="color:var(--accent);" title="On-domain breach emails with no existing individual — added to the Targets tab as provisional People">${data.promoted_targets.toLocaleString()} new</span>
     </div>` : ''}
-    ${!flareTotal ? ((data.errors || []).some(e => /FLARE_API_KEY not set/i.test(String(e)))
-      ? '<div style="color:var(--dim);font-size:9px;font-family:var(--mono);">FLARE_API_KEY not set in n8n environment — breach search skipped</div>'
-      : '<div style="color:var(--dim);font-size:9px;font-family:var(--mono);">No exposed credentials found for this domain</div>') : ''}
+    ${!flareTotal ? `<div style="color:var(--dim);font-size:9px;font-family:var(--mono);">${_flareSkipNote(data)}</div>` : ''}
   </div>`;
 
   // ── Admin alert strip ───────────────────────────────────────────────────
