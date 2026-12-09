@@ -60,6 +60,7 @@ TARGETS = {
     "28": WORKFLOW_DIR / "28-adaptix-ingestor.json",
     "29": WORKFLOW_DIR / "29-analysis-correction.json",
     "31": WORKFLOW_DIR / "31-tuoni-ingestor.json",
+    "35": WORKFLOW_DIR / "35-china-recon.json",
 }
 
 # Flowsint's built-in node types. Neo4j labels are case-sensitive and
@@ -2377,6 +2378,7 @@ def check_campaign_proxy_guard(failures: List[str]) -> None:
         "14-tech-context-indexer.json": ("install_guard_from_body(_req, _sb)",),
         "30-russian-corporate-intel.json": ("install_guard_from_body(req, body", "kill_switch"),
         "32-site-clone.json": ('body.get("kill_switch")',),
+        "35-china-recon.json": ("install_guard_from_body(requests, body)", "kill_switch_from_body(body)"),
     }
     for filename, needles in expected.items():
         try:

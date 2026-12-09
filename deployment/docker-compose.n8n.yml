@@ -412,6 +412,12 @@ services:
       FLARE_API_KEY: ${FLARE_API_KEY}
       FLARE_TENANT_ID: ${FLARE_TENANT_ID:-}
       FOFA_API_KEY: ${FOFA_API_KEY:-}
+      # Workflow 35's Code node runs HERE. A key set only on the n8n service
+      # never reaches the runner, and the collector then reports it as unset.
+      ZOOMEYE_API_KEY: ${ZOOMEYE_API_KEY:-}
+      CNBIZAPI_KEY: ${CNBIZAPI_KEY:-}
+      TIANYANCHA_API_KEY: ${TIANYANCHA_API_KEY:-}
+      ZHIPIN_COOKIE: ${ZHIPIN_COOKIE:-}
       SHODAN_API_KEY: ${SHODAN_API_KEY:-}
       CENSYS_API_ID: ${CENSYS_API_ID:-}
       CENSYS_API_SECRET: ${CENSYS_API_SECRET:-}
