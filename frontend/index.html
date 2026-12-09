@@ -752,6 +752,22 @@ button.qa { background: none; cursor: pointer; }
 /* ── target search bar ───────────────────────────────────────────── */
 #tgt-search { width: 100%; box-sizing: border-box; margin-bottom: 10px; }
 
+/* The roster scrolls inside #panels. Keep the section head, the People/Assets
+   toggle, the search box, and the Action menu on screen. No overflow on the
+   pin: the Action and Export menus open downward over the rows. */
+#pnl-targets .tgt-pin {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: var(--ground);
+  margin: 0 -28px 12px;
+  padding: 0 28px 8px;
+  border-bottom: 1px solid var(--border);
+}
+#pnl-targets .tgt-pin .sh { margin-bottom: 10px; }
+#pnl-targets .tgt-pin #tgt-search { margin-bottom: 8px; }
+#pnl-targets .tgt-pin .tact-row { margin-bottom: 0; }
+
 /* ── People / Devices view toggle (Targets tab) ──────────────────── */
 .tgt-viewtoggle { display: flex; gap: 4px; margin: 4px 0 10px; }
 .tv-btn {
@@ -1129,7 +1145,16 @@ details.sub-det[open] .sub-sum::before { content: '\25BE  '; }
 /* ── Active / Site Clone ────────────────────────────────────────── */
 .aclone-opts { display:flex; flex-wrap:wrap; gap:4px 18px; margin-bottom:8px; }
 .aclone-opts .obj-field { margin-bottom:6px; }
-.aclone-toggles { display:flex; flex-wrap:wrap; gap:10px 18px; margin:8px 0 14px; }
+.aclone-toggles { display:flex; flex-wrap:wrap; gap:10px 18px; margin:8px 0 4px; }
+.aclone-fold { margin-top:12px; border:1px solid var(--border); border-radius:3px; background:var(--surface); }
+.aclone-fold > summary { cursor:pointer; padding:8px 12px; font-family:var(--mono); font-size:10px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); list-style-position:outside; }
+.aclone-fold > summary:hover { color:var(--text); }
+.aclone-fold[open] > summary { border-bottom:1px solid var(--border); }
+.aclone-fold-body { padding:8px 12px 12px; }
+.aclone-queue { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0 4px; }
+.aclone-queue:empty { display:none; margin:0; }
+.aclone-queue-lab { width:100%; font-family:var(--mono); font-size:9px; letter-spacing:.06em; text-transform:uppercase; color:var(--dim); }
+.aclone-q { font-family:var(--mono); font-size:10px; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .aclone-job { border:1px solid var(--border); border-radius:3px; padding:8px 12px; margin-bottom:8px; background:var(--surface); }
 .aclone-job-hd { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
 .aclone-st { font-family:var(--mono); font-size:8px; letter-spacing:.1em; text-transform:uppercase; padding:1px 6px; border:1px solid var(--border); border-radius:2px; }
@@ -1140,9 +1165,36 @@ details.sub-det[open] .sub-sum::before { content: '\25BE  '; }
 .aclone-find-tbl td, .aclone-find-tbl th { padding:3px 6px; text-align:left; vertical-align:top; border-bottom:1px solid var(--border); }
 .aclone-src-btn { margin-left:6px; font-size:9px; padding:1px 6px; }
 .aclone-job-err { color:var(--warn); font-size:10px; margin-top:4px; white-space:pre-wrap; word-break:break-word; }
+.aclone-st-sent, .aclone-st-dismissed { color:var(--dim); }
 #aclone-src-modal .ilm-pre { max-height:60vh; overflow:auto; white-space:pre-wrap; word-break:break-all; }
 #aclone-src-modal .aclone-src-focus { background:rgba(255, 200, 80, .18); display:block; }
 #aclone-src-modal .aclone-src-n { color:var(--dim); -webkit-user-select:none; user-select:none; }
+.aclone-browser { border:1px solid var(--border); border-radius:3px; margin:0 0 10px; background:var(--bg); }
+.aclone-b-hd { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; padding:8px 12px; border-bottom:1px solid var(--border); }
+.aclone-b-title { font-family:var(--mono); font-size:11px; word-break:break-all; }
+.aclone-b-hint { font-family:var(--mono); font-size:9px; color:var(--dim); margin-top:3px; line-height:1.45; }
+.aclone-b-bar { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:8px 12px; border-bottom:1px solid var(--border); }
+.aclone-b-root[aria-pressed="true"] { border-color:var(--text); color:var(--text); }
+#aew-urls { width:100%; max-width:640px; min-height:88px; font-family:var(--mono); font-size:12px; }
+.aclone-b-crumb { display:flex; flex-wrap:wrap; gap:4px; align-items:center; font-family:var(--mono); font-size:10px; }
+.aclone-b-crumb .btn { padding:2px 8px; }
+.aclone-b-filter { margin-left:auto; width:min(220px, 100%); }
+.aclone-b-split { display:grid; grid-template-columns:minmax(220px, 38%) 1fr; min-height:240px; }
+.aclone-b-list { border-right:1px solid var(--border); max-height:60vh; overflow:auto; }
+.aclone-b-row { display:flex; align-items:center; gap:6px; border-bottom:1px solid var(--border); }
+.aclone-b-ent { flex:1; min-width:0; background:none; border:none; color:var(--text); text-align:left; font-family:var(--mono); font-size:11px; padding:6px 10px; cursor:pointer; word-break:break-all; }
+.aclone-b-ent:hover, .aclone-b-ent[aria-current="true"] { background:rgba(61,143,188,.12); }
+.aclone-b-size { font-family:var(--mono); font-size:9px; color:var(--dim); flex-shrink:0; }
+a.aclone-b-dl { text-decoration:none; display:inline-block; flex-shrink:0; margin-right:8px; padding:2px 8px; }
+.aclone-b-empty { font-family:var(--mono); font-size:10px; color:var(--dim); padding:12px; }
+.aclone-b-preview { padding:10px 12px; max-height:60vh; overflow:auto; }
+.aclone-b-pre { margin:8px 0 0; font-family:var(--mono); font-size:11px; white-space:pre-wrap; word-break:break-word; }
+.aclone-b-img { display:block; max-width:100%; max-height:50vh; margin-top:8px; background:var(--surface); }
+@media (max-width: 800px) {
+  .aclone-b-split { grid-template-columns:1fr; }
+  .aclone-b-list { border-right:none; border-bottom:1px solid var(--border); max-height:40vh; }
+  .aclone-b-filter { margin-left:0; width:100%; }
+}
 .aclone-sev-high, .aclone-sev-critical { color:var(--warn); }
 .aclone-sev-medium { color:var(--data); }
 
@@ -1229,8 +1281,24 @@ details.sub-det[open] .sub-sum::before { content: '\25BE  '; }
 }
 
 .an-hdr { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px; gap: 12px; }
-.an-title { font-family: var(--mono); font-size: 11px; color: var(--text); letter-spacing: .04em; }
-.an-meta  { font-family: var(--mono); font-size: 9px; color: var(--dim); margin-top: 3px; }
+.an-card.is-collapsed .an-hdr { margin-bottom: 0; }
+.an-fold {
+  flex: 1 1 auto; min-width: 0;
+  display: flex; align-items: flex-start; gap: 8px;
+  margin: 0; padding: 0; border: 0; background: transparent;
+  color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.an-fold:focus-visible { outline: 1px solid var(--accent); outline-offset: 3px; }
+.an-fold:hover .an-fold-chev { color: var(--text); }
+.an-hdr-main { flex: 1; min-width: 0; display: block; }
+.an-fold-chev {
+  flex: 0 0 auto; width: 10px; margin-top: 1px;
+  font-family: var(--mono); font-size: 10px; line-height: 1.2; color: var(--dim);
+}
+.an-fold-chev::before { content: '\25BE'; } /* ▾ open */
+.an-card.is-collapsed .an-fold-chev::before { content: '\25B8'; } /* ▸ closed */
+.an-title { display: block; font-family: var(--mono); font-size: 11px; color: var(--text); letter-spacing: .04em; }
+.an-meta  { display: block; font-family: var(--mono); font-size: 9px; color: var(--dim); margin-top: 3px; }
 
 /* ── analysis export controls ─────────────────────────────────────── */
 .an-hdr-ctl { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
@@ -2579,6 +2647,7 @@ ROE: No destructive actions. C2 callbacks limited to business hours. Notify clie
 
     <!-- ── TARGETS ────────────────────────────────────────────── -->
     <section class="pnl" id="pnl-targets" role="tabpanel">
+      <div class="tgt-pin" id="tgt-pin">
       <div class="sh">
         All targets
         <span style="display:flex;gap:6px;align-items:center;">
@@ -2623,6 +2692,8 @@ ROE: No destructive actions. C2 callbacks limited to business hours. Notify clie
       </div>
       <input type="search" id="tgt-search" class="fi-sm" placeholder="Search name, username, email…"
         oninput="searchTargets(this.value)" autocomplete="off" aria-label="Search targets">
+      <div id="tgt-actions"></div>
+      </div>
       <div id="tres" aria-live="polite"></div>
     </section>
 
@@ -2637,22 +2708,17 @@ ROE: No destructive actions. C2 callbacks limited to business hours. Notify clie
         No active campaign — create one in the <strong>Ingest</strong> tab first. Site clones are stored per campaign.
       </div>
       <p class="radio-hint" id="aclone-hint">
-        Activities that contact the target directly. <strong>Site Clone</strong> downloads a site
-        with HTTrack (depth, timeouts and size caps), optionally deobfuscates JavaScript with
-        webcrack (and recovered sourcemaps when a cloned <code>.map</code> is present), then mines
-        the offline copy for emails, people, forms, JavaScript endpoints, secret-shaped strings,
-        comments, sourcemaps and EXIF. Findings are written to this campaign's sketch.
-        When <strong>Respect OPSEC profile</strong> is on, name lookups go through the
-        campaign proxy (SOCKS5/TOR/HTTP via proxychains) or the Infrastructure DNS
-        resolvers — never Docker's default resolver — unless you check
-        <strong>Allow Docker DNS (leaks lookups)</strong>. A finished clone is
-        indexed into the Prompt tab&rsquo;s company-site corpus (offline; the
-        target is not contacted again). Live website crawling stays removed
-        from Domain Recon / Organization enrichment; use this tab instead.
+        Site Clone downloads a target over HTTrack and mines the offline copy.
+        Findings are written to this campaign's sketch and indexed for the Prompt tab.
+        Files on a job lists the mirror, deobfuscated JavaScript, and OCR text so you can preview or download them.
+        EyeWitness screenshots the same kind of web target. A finished scan is ingested onto the Web tab.
+        Calls that open a connection to the target are listed under Direct calls and run from here.
+        Send a host that exposes HTTP from <strong>Targets → Assets</strong>.
       </p>
 
       <div id="aclone-form">
         <div class="sh" style="margin-top:8px;">Site Clone</div>
+        <div id="aclone-queue"></div>
         <div class="obj-field">
           <label for="aclone-url">Target URL</label>
           <input id="aclone-url" class="fi-sm" type="text" placeholder="https://example.com"
@@ -2660,6 +2726,9 @@ ROE: No destructive actions. C2 callbacks limited to business hours. Notify clie
           <datalist id="aclone-url-list"></datalist>
           <button class="btn" type="button" onclick="acloneFillFromCampaign()" title="Load URLs and domains from Objectives, Targets and Web">From campaign</button>
         </div>
+        <details class="aclone-fold" id="aclone-options">
+          <summary>Clone options</summary>
+          <div class="aclone-fold-body">
         <div class="aclone-opts">
           <div class="obj-field"><label for="aclone-depth">Max depth</label>
             <input id="aclone-depth" class="fi-sm" type="number" min="0" max="8" value="2" style="width:80px;"></div>
@@ -2694,12 +2763,62 @@ ROE: No destructive actions. C2 callbacks limited to business hours. Notify clie
           <label class="radio-opt" style="gap:8px;"><input type="checkbox" id="aclone-deobf" checked> Deobfuscate JavaScript</label>
           <label class="radio-opt" style="gap:8px;"><input type="checkbox" id="aclone-ocr" checked> OCR images</label>
         </div>
+        <p class="radio-hint" style="margin:8px 0 0;">
+          Respect OPSEC sends name lookups through the campaign proxy or the Infrastructure DNS resolvers.
+          Allow Docker DNS leaks lookups to the container resolver. A finished clone is indexed offline;
+          the target is not contacted again.
+        </p>
+          </div>
+        </details>
         <div class="obj-save-row">
           <button class="btn btn-p" type="button" id="aclone-start" onclick="acloneStart()">Start clone</button>
-          <span style="font-family:var(--mono);font-size:9px;color:var(--dim);">Jobs run in Docker. Keep this tab open to watch progress; they continue on the server if you leave.</span>
+          <span style="font-family:var(--mono);font-size:9px;color:var(--dim);">Jobs run in Docker and continue if you leave. Open a finished job for its findings.</span>
         </div>
-        <div id="aclone-jobs" aria-live="polite"></div>
         <div id="aclone-findings"></div>
+        <details class="aclone-fold" id="aclone-history">
+          <summary id="aclone-history-sum">Clone history</summary>
+          <div class="aclone-fold-body">
+            <div id="aclone-browser"></div>
+            <div id="aclone-jobs" aria-live="polite"></div>
+          </div>
+        </details>
+        <div class="sh" style="margin-top:16px;">EyeWitness</div>
+        <p class="radio-hint">
+          Screenshot the listed web targets. One scan runs at a time, up to 80 URLs.
+          Respect OPSEC sends the browser and its name lookups through the campaign proxy.
+          Finished screenshots appear on the <strong>Web</strong> tab.
+        </p>
+        <div class="obj-field">
+          <label for="aew-urls">Targets</label>
+          <textarea id="aew-urls" class="fi-sm" placeholder="One URL or domain per line"
+            oninput="aewRememberDraft()"></textarea>
+        </div>
+        <div class="aclone-opts">
+          <div class="obj-field"><label for="aew-timeout">Timeout per URL (s)</label>
+            <input id="aew-timeout" class="fi-sm" type="number" min="5" max="60" value="20" style="width:80px;"></div>
+          <div class="obj-field"><label for="aew-threads">Browsers</label>
+            <input id="aew-threads" class="fi-sm" type="number" min="1" max="4" value="2" style="width:80px;"></div>
+          <label class="radio-opt" style="gap:8px;align-self:end;margin-bottom:8px;">
+            <input type="checkbox" id="aew-opsec" checked> Respect OPSEC profile (User-Agent, proxy, DNS)
+          </label>
+        </div>
+        <div class="obj-save-row">
+          <button class="btn btn-p" type="button" id="aew-start" onclick="aewStart()">Start EyeWitness</button>
+          <span style="font-family:var(--mono);font-size:9px;color:var(--dim);">The scan continues if you leave this tab. Open Web to see the screenshots.</span>
+        </div>
+        <div id="aew-jobs" aria-live="polite"></div>
+        <div class="sh" style="margin-top:16px;">Direct calls
+          <span style="display:flex;gap:6px;align-items:center;">
+            <button class="btn" type="button" id="active-calls-csv" onclick="activeExportCalls('csv')">Export CSV</button>
+            <button class="btn" type="button" id="active-calls-json" onclick="activeExportCalls('json')">Export JSON</button>
+          </span>
+        </div>
+        <p class="radio-hint" id="active-calls-hint">
+          Domain Recon lists HTTP calls to the engagement target here and does not make them.
+          Use Site Clone or EyeWitness to run one, so the connection stays on the campaign proxy.
+          Every external call from this tab is timestamped below and can be exported.
+        </p>
+        <div id="active-calls" aria-live="polite"></div>
       </div>
     </section>
 
@@ -2818,7 +2937,8 @@ ROE: No destructive actions. C2 callbacks limited to business hours. Notify clie
             <div class="fi-row">
               <label for="llmKey">API KEY</label>
               <input id="llmKey" class="fi-sm" type="password" placeholder="sk-… or sign in below"
-                style="width:180px;" oninput="saveLlmCfg()">
+                style="width:180px;" oninput="saveLlmCfg()" autocomplete="off" spellcheck="false">
+              <span id="llmKeyNote" style="font-family:var(--mono);font-size:8px;color:var(--dim);"></span>
             </div>
             <div class="fi-row">
               <label for="llmModel">MODEL</label>
@@ -2892,6 +3012,8 @@ ROE: No destructive actions. C2 callbacks limited to business hours. Notify clie
           </div>
           <button class="btn" type="button" id="dr-clone-active" onclick="acloneSendFromDomainRecon()"
             title="Open the Active tab to clone this domain with HTTrack">Clone in Active</button>
+          <button class="btn" type="button" id="dr-ew-active" onclick="aewSendFromDomainRecon()"
+            title="Open the Active tab to screenshot this domain with EyeWitness">EyeWitness in Active</button>
           <span class="sp" id="drsp" aria-live="polite"></span>
         <span id="dr-export"></span>
         </span>
@@ -3631,7 +3753,8 @@ document.addEventListener('DOMContentLoaded', () => {
   // a stored override pinned to the port that vhost replaced.
   migrateLlmEndpoint();
   document.getElementById('llmEndpoint').value = localStorage.getItem('s.llmEndpoint') || gatewayUrl('chat');
-  document.getElementById('llmKey').value    = sessionStorage.getItem('s.llmKey')   || '';
+  // The API key is filled by loadOperatorState() after the session is known.
+  // Painting a browser copy here would let an empty save wipe the account copy.
   migrateLlmModel();
   llmModelOptions(localStorage.getItem('s.llmModel') || SPOTTER_UI_MODEL);
   fetchModels(true);
@@ -3648,14 +3771,11 @@ document.addEventListener('DOMContentLoaded', () => {
   /* ntfInit last: the notification cache is keyed by operator AND campaign, so
      it has to run after both have settled. The catch also stops a campaign-sync
      failure from silently killing the ticker. */
-  loadCurrentUser().then(syncCampaignsOnBoot).catch(() => {}).then(ntfInit);
+  loadCurrentUser().then(syncCampaignsOnBoot).catch(() => {}).then(loadOperatorState).catch(() => {}).then(ntfInit);
+  window.addEventListener('pagehide', flushOperatorStateOnHide);
   renderIngestLog();
   renderPinnedList();
   renderChatDataStrip();   // chat tools' data inventory, ready before the tab is opened
-  if (!getLlmKey()) {
-    document.getElementById('llm-details').open = true;
-    document.getElementById('owui-signin').style.display = 'block';
-  }
 
   document.getElementById('chatInput').addEventListener('keydown', e => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); }
@@ -4696,7 +4816,7 @@ let _infraTorLive = { running: false, bootstrapped: false };
    and settings calls stay available while the switch is blocking the internet. */
 const INFRA_EGRESS_WEBHOOKS = new Set([
   'domain-recon', 'enrich-individual', 'super-enrich', 'tech-enrich',
-  'flare-ingest', 'site-clone', 'russian-corporate',
+  'flare-ingest', 'site-clone', 'eyewitness', 'russian-corporate',
 ]);
 
 /* The managed Tor client runs in the same sidecar as the SSH tunnel, so its
@@ -6491,6 +6611,16 @@ function infraEgressDenied(url, opts) {
       return 'Kill switch is on. Site Clone requires Respect OPSEC so the download uses the proxy.';
     }
   }
+  if (path === 'eyewitness') {
+    const action = String(body.action || 'start');
+    if (action !== 'start' && action !== 'scan') return '';
+    const options = body.options && typeof body.options === 'object' ? body.options : body;
+    const respect = options.respectOpsec !== undefined ? options.respectOpsec
+      : (options.respect_opsec !== undefined ? options.respect_opsec : true);
+    if (respect === false || respect === 0 || respect === '0' || respect === 'false') {
+      return 'Kill switch is on. EyeWitness requires Respect OPSEC so the scan uses the proxy.';
+    }
+  }
   const est = infraProxyEstablished();
   if (est.ok) return '';
   return 'Kill switch is on. ' + est.reason + '. This request was not sent.';
@@ -7127,6 +7257,9 @@ function _webhookMissingMessage(path, raw) {
   const p = String(path || '').replace(/\/$/, '');
   if (p === 'site-clone') {
     return 'Site Clone workflow not active in n8n — import/activate WF32: sudo ./scripts/deploy_workflow.sh n8n-workflows/32-site-clone.json';
+  }
+  if (p === 'eyewitness') {
+    return 'EyeWitness workflow not active in n8n — import/activate WF36: sudo ./scripts/deploy_workflow.sh n8n-workflows/36-eyewitness.json';
   }
   const target = p ? ('/webhook/' + p) : 'this webhook';
   const detail = String(raw || '').replace(/\s+/g, ' ').trim().slice(0, 200);
@@ -8581,7 +8714,7 @@ async function loadTargets(force, opts = {}) {
   }
 
   ss('tsp');
-  document.getElementById('tres').innerHTML = '';
+  _clearTargetRoster();
   if (ageEl) ageEl.textContent = '';
 
   try {
@@ -8595,6 +8728,7 @@ async function loadTargets(force, opts = {}) {
       body: JSON.stringify({ format:'json', list_cap: 5000 })
     });
     if (d.error && !d.dossier_list) {
+      _clearTargetRoster();
       document.getElementById('tres').innerHTML = `<div class="ebar">Workflow error — ${esc(d.error)}</div>`;
       return [];
     }
@@ -8617,9 +8751,22 @@ async function loadTargets(force, opts = {}) {
     _updateCacheAgeLabel();
     return list;
   } catch(e) {
+    _clearTargetRoster();
     document.getElementById('tres').innerHTML = `<div class="ebar">Connection failed — ${esc(e.message)}</div>`;
     return [];
   } finally { es('tsp'); }
+}
+
+function _clearTargetRoster() {
+  const res = document.getElementById('tres');
+  const bar = document.getElementById('tgt-actions');
+  if (res) res.innerHTML = '';
+  if (bar) bar.innerHTML = '';
+}
+
+function _mountTargetToolbar(toolbar) {
+  const bar = document.getElementById('tgt-actions');
+  if (bar) bar.innerHTML = toolbar;
 }
 
 function _companyDomain() {
@@ -8772,7 +8919,7 @@ function renderTargetTable(list, cid) {
   const unhideItem = showHidden
     ? `<div class="act-item" onclick="unhideSelectedTargets()">Unhide selected</div>` : '';
 
-  let h = `<div class="tact-row">
+  const toolbar = `<div class="tact-row">
     <span id="tsel-count" style="font-family:var(--mono);font-size:9px;color:var(--dim);min-width:72px;">0 selected</span>
     <div class="act-dd">
       <button class="btn act-btn" id="act-btn" onclick="toggleActMenu(event)" disabled>Action ▾</button>
@@ -8803,8 +8950,8 @@ function renderTargetTable(list, cid) {
     </div>
     <span class="sp" id="tact-sp"></span>
     <button id="path-between-btn" onclick="findPathBetweenSelected()" title="Find attack paths between the two selected targets">&#9654; Path between</button>
-  </div>
-  <div class="tw"><table class="dt">
+  </div>`;
+  let h = `<div class="tw"><table class="dt">
     <thead><tr>
       <th style="width:28px;"><input type="checkbox" class="tsel-cb" id="tsel-all" onclick="event.stopPropagation();toggleAllTargets(this)"></th>
       <th style="color:var(--dim)">#</th>
@@ -8930,6 +9077,7 @@ function renderTargetTable(list, cid) {
       ? ` · <span style="color:var(--warn)" title="A large sketch returns only the top-ranked rows; search only filters these. Look a specific person up by name in the Prompt tab.">top ${list.length.toLocaleString()} of ${_targetsTotal.toLocaleString()} by score</span>` : '';
     h += `<div style="font-family:var(--mono);font-size:9px;color:var(--dim);margin-top:6px;">${displayRows.length} target${displayRows.length!==1?'s':''}${hiddenNote}${oosNote}${fpNote}${searchNote}${capNote}</div>`;
   }
+  _mountTargetToolbar(toolbar);
   document.getElementById(cid).innerHTML = h;
   _updateHiddenBadge();
   _updateMarkBadges();
@@ -9038,7 +9186,7 @@ function renderAssetTable(list, cid) {
 
   // Same action-menu ids as the individuals toolbar — only one table is mounted at
   // a time, so _updateSelCount()/toggleActMenu() bind to whichever is on screen.
-  let h = `<div class="tact-row">
+  const toolbar = `<div class="tact-row">
     <span id="tsel-count" style="font-family:var(--mono);font-size:9px;color:var(--dim);min-width:72px;">0 selected</span>
     <div class="act-dd">
       <button class="btn act-btn" id="act-btn" onclick="toggleActMenu(event)" disabled>Action ▾</button>
@@ -9054,11 +9202,12 @@ function renderAssetTable(list, cid) {
         <div class="act-item" onclick="markFalsePositive()" title="A result the operator judged wrong — hide it from every view, the export, the Prompt tab and the analysis">Mark False Positive (FP)</div>
         <div class="act-item" onclick="unmarkFalsePositive()">Clear FP</div>
         <hr class="act-sep">
-        <div class="act-item" onclick="acloneSendSelectedAssets()" title="Open the Active tab to clone the selected website, domain or subdomain">Clone in Active</div>
+        <div class="act-item" onclick="acloneSendSelectedAssets()" title="Open the Active tab to clone the selected website, domain, or a host's HTTP service">Clone in Active</div>
+        <div class="act-item" onclick="aewSendSelectedAssets()" title="Open the Active tab to screenshot the selected website, domain, or a host's HTTP service with EyeWitness">EyeWitness in Active</div>
       </div>
     </div>
-  </div>
-  <div class="tw"><table class="dt">
+  </div>`;
+  let h = `<div class="tw"><table class="dt">
     <thead><tr>
       <th style="width:28px;"><input type="checkbox" class="tsel-cb" id="tsel-all" onclick="event.stopPropagation();toggleAllTargets(this)"></th>
       <th style="color:var(--dim)">#</th>
@@ -9115,7 +9264,7 @@ function renderAssetTable(list, cid) {
       // HOST/IP rows open the existing device dossier modal; other asset types
       // open a lightweight inline-props modal (openAssetDetail) with no refetch.
       const clickAttr = isHost
-        ? `data-hn="${esc(nm)}" onclick="openDeviceDossierFromTargets(this.dataset.hn)"`
+        ? `data-aid="${esc(String(r.id))}" data-hn="${esc(nm)}" onclick="openDeviceDossierFromTargets(this.dataset.hn)"`
         : `data-aid="${esc(String(r.id))}" onclick="openAssetDetail(this.dataset.aid)"`;
       const titleAttr = isHost ? `${esc(r.samaccountname||'')}${r.domain?' · '+esc(r.domain):''}` : esc(r.detail||'');
       // Pair each address with its name inline (no new column): IP rows gain the
@@ -9150,6 +9299,7 @@ function renderAssetTable(list, cid) {
       ? ` · <span style="color:var(--warn)" title="A large sketch returns only the top-ranked assets by score; search only filters these.">top ${list.length.toLocaleString()} of ${_assetsTotal.toLocaleString()} by score</span>` : '';
     h += `<div style="font-family:var(--mono);font-size:9px;color:var(--dim);margin-top:6px;">${rows.length} asset${rows.length!==1?'s':''}${searchNote}${oosNote}${fpNote}${capNote}</div>`;
   }
+  _mountTargetToolbar(toolbar);
   document.getElementById(cid).innerHTML = h;
   _updateMarkBadges();
 }
@@ -9775,7 +9925,7 @@ function renderWeb() {
         ? `All endpoints are out of scope — click <strong>Out of scope (${oosN})</strong> to show them`
         : cache.sites.length
       ? 'No endpoints match this filter.'
-      : 'No web endpoints yet — ingest an EyeWitness or GoWitness zip from the Ingest tab, or run scripts/ingest_eyewitness.py / scripts/ingest_gowitness.py. The Context field on that upload is stored on each website.'}</div>`;
+      : 'No web endpoints yet — ingest an EyeWitness or GoWitness zip from the Ingest tab. On the host: python3 scripts/ingest_eyewitness.py --input &lt;output-dir&gt; --campaign &lt;name&gt; (or ingest_gowitness.py). That script does not take a domain. The Context field on that upload is stored on each website.'}</div>`;
     return;
   }
   const comp = getDevCompromised(), oi = getDevOITargets(), val = getDevValTargets(), _ixW = _scopeIndex('assets');
@@ -11676,7 +11826,7 @@ const CAMP_SCOPED_KEYS = ['s.pinned','s.dossier_enriched','s.hidden_targets','s.
   's.val_targets','s.dev_val_targets',
   's.oos_targets','s.dev_oos_targets','s.show_oos',
   's.fp_targets','s.dev_fp_targets','s.fp_scenarios','s.show_fp',
-  's.tiActiveOnly','s.tiActiveDays','s.tiFocus','s.notifications_cache'];
+  's.tiActiveOnly','s.tiActiveDays','s.tiFocus','s.notifications_cache','s.activeCalls'];
 
 /* Remove the per-target annotation/cache maps for one campaign id. */
 function clearCampaignAnnotations(campId) {
@@ -12009,6 +12159,7 @@ function refreshScopedViews() {
   /* Login sync and Activate both land here. No-ops when the campaign id did
      not change, so an unsaved proxy edit survives an objectives save. */
   try { if (typeof infraReloadForActiveCampaign === 'function') infraReloadForActiveCampaign(); } catch {}
+  try { if (typeof aewLoad === 'function') aewLoad(); } catch {}
   /* Pull domain recon, analysis, tech inventory, vuln findings and Site Clone
      cards that were displayed before this reload. Async, and a no-op when this
      campaign was already hydrated. */
@@ -12252,6 +12403,10 @@ async function deleteCamp(id) {
   saveCampaigns(getCampaigns().filter(c => c.id !== id));
   await removeCampaignFromServer(id);   // remove from the shared registry for all operators
   if (ac && ac.id === id) { setActiveCamp(null); }
+  // The row is already deleted. The scope change below must not write the
+  // in-memory transcript back over that delete.
+  if (_chatCampId === id) _chatSkipSave = true;
+  try { deleteStoredTranscript(id); } catch (e) {}
   renderCampaignHeader();
   renderCampaignPanel();
   refreshScopedViews();
@@ -12824,9 +12979,16 @@ let chatHistory = [];
 
 /* Full transcript kept for export: operator turns, every tool call with its
    arguments and result, assistant replies and errors — each timestamped.
-   chatHistory is what the model sees; chatLog is what exportChat() writes. */
+   chatHistory is what the model sees; chatLog is what exportChat() writes.
+   Both are sealed on the auth service for this operator and this campaign.
+   They are not written to localStorage and they are not shared with another
+   operator who can read the campaign. */
 let chatLog = [];
-function _logChat(entry) { chatLog.push({ ts: new Date().toISOString(), ...entry }); }
+function _logChat(entry) {
+  if (_chatTurnCamp != null && _chatTurnCamp !== _chatCampId) return;
+  chatLog.push({ ts: new Date().toISOString(), ...entry });
+  markTranscriptDirty();
+}
 
 /* ════════════════════════════════════════════════════════════════
    LOCAL INTEL STORES — the OSINT / tech / analysis half of the data
@@ -13903,7 +14065,7 @@ async function _toolWebInventory(args) {
   if (!raw.length) {
     return {
       status: 'empty',
-      message: 'No web screenshots are in this campaign. Ingest an EyeWitness or GoWitness zip on the Ingest tab (or run scripts/ingest_eyewitness.py / scripts/ingest_gowitness.py). The Context field on that upload is stored on each website and shown here. Do not report this as "no websites".',
+      message: 'No web screenshots are in this campaign. Ingest an EyeWitness or GoWitness zip on the Ingest tab. A host-side ingest is python3 scripts/ingest_eyewitness.py --input <EyeWitness-output-dir> --campaign <name> (or scripts/ingest_gowitness.py for a gowitness directory). Those scripts do not take a domain and must not be run with sh. The Context field on that upload is stored on each website and shown here. Do not report this as "no websites". Do not suggest `sh ingest_eyewitness.py <domain>`.',
     };
   }
   const sites = _scopeFilter(raw, _webMarkKey, _scopeIndex('assets'),
@@ -14155,7 +14317,7 @@ const SPOTTER_TOOLS = [
     type: 'function',
     function: {
       name: 'get_web_inventory',
-      description: 'Websites captured by an EyeWitness or GoWitness ingest (workflow 26): URL, page title, resolved host, EyeWitness category or GoWitness technologies, server header, screenshot flag, the Ingest-tab Context note stored on each website, and OCR text from the screenshot when it has been read. Use this for "what did the screenshot say", "which page is the VPN login", and "what context did the operator attach to this sweep". An empty result means no screenshot run has been ingested — say so, and name the Ingest tab. Entities the operator marked Out of Scope or False Positive are already removed.',
+      description: 'Websites captured by an EyeWitness or GoWitness ingest (workflow 26): URL, page title, resolved host, EyeWitness category or GoWitness technologies, server header, screenshot flag, the Ingest-tab Context note stored on each website, and OCR text from the screenshot when it has been read. Use this for "what did the screenshot say", "which page is the VPN login", and "what context did the operator attach to this sweep". An empty result means no screenshot run has been ingested — say so, and name the Ingest tab. Do not suggest running sh ingest_eyewitness.py or passing a domain to that script; it reads an existing capture directory with python3. Entities the operator marked Out of Scope or False Positive are already removed.',
       parameters: {
         type: 'object',
         properties: {
@@ -14300,12 +14462,294 @@ async function executeSpotterTool(name, args, maxChars) {
   }
 }
 
+/* ── account-scoped LLM token and Prompt transcript ─────────────────
+   Sealed in the auth database under SPOTTER_OPERATOR_STATE_KEY. The browser
+   holds the token only in the password field. localStorage is never used for
+   it. When the auth service has no wrapping key, the token stays in
+   sessionStorage for this tab, which is the previous behaviour. */
+let _operatorStateConfigured = false;
+let _operatorStateReady = false;
+let _dirtyKey = false;
+let _dirtyTx = false;
+let _stateTimer = null;
+let _stateSending = false;
+let _stateAgain = false;
+let _stateFails = 0;
+let _chatTurnCamp = null;
+let _chatSkipSave = false;
+let _txLoadGen = 0;
+const OPERATOR_TX_MAX = 1400000;
+
+function browserLlmKey() {
+  let k = '';
+  try { k = sessionStorage.getItem('s.llmKey') || ''; } catch (e) {}
+  if (!k) { try { k = localStorage.getItem('s.llmKey') || ''; } catch (e) {} }
+  return String(k || '').trim();
+}
+
+function forgetBrowserLlmKey() {
+  try { sessionStorage.removeItem('s.llmKey'); } catch (e) {}
+  try { localStorage.removeItem('s.llmKey'); } catch (e) {}
+}
+
+function llmKeyNote(text) {
+  const el = document.getElementById('llmKeyNote');
+  if (el) el.textContent = text || '';
+}
+
+function operatorTranscriptPayload(hist, log) {
+  const origH = hist || chatHistory;
+  const origL = log || chatLog;
+  let h = origH.slice();
+  let l = origL.slice();
+  let raw = '';
+  const measure = () => {
+    raw = JSON.stringify({ chatHistory: h, chatLog: l });
+    return new TextEncoder().encode(raw).length;
+  };
+  try {
+    while (measure() > OPERATOR_TX_MAX && (h.length || l.length)) {
+      if (l.length) l.shift();
+      else h.shift();
+    }
+  } catch (e) {
+    return null;
+  }
+  if (!h.length && !l.length && (origH.length || origL.length)) return null;
+  return { chatHistory: h, chatLog: l, _trimmed: h.length !== origH.length || l.length !== origL.length };
+}
+
+async function putOperatorState(body, keepalive) {
+  const r = await fetch('/auth/operator-state', {
+    method: 'PUT',
+    credentials: 'same-origin',
+    keepalive: !!keepalive,
+    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  let data = {};
+  try { data = await r.json(); } catch (e) {}
+  if (!r.ok || (data && data.ok === false)) {
+    const err = new Error((data && data.error) || ('HTTP ' + r.status));
+    err.status = r.status;
+    throw err;
+  }
+  return data || {};
+}
+
+function scheduleOperatorState() {
+  if (!_operatorStateConfigured) return;
+  clearTimeout(_stateTimer);
+  _stateTimer = setTimeout(() => { flushOperatorState(false); }, 500);
+}
+
+function markTranscriptDirty() {
+  if (!_operatorStateConfigured) return;
+  _dirtyTx = true;
+  scheduleOperatorState();
+}
+
+function markLlmKeyDirty() {
+  if (!_operatorStateConfigured) return;
+  _dirtyKey = true;
+  scheduleOperatorState();
+}
+
+async function flushOperatorState(keepalive) {
+  if (!_operatorStateConfigured) return;
+  clearTimeout(_stateTimer);
+  if (_stateSending) { _stateAgain = true; return; }
+  const sendKey = _dirtyKey;
+  const sendTx = _dirtyTx;
+  if (!sendKey && !sendTx) return;
+  _dirtyKey = false;
+  _dirtyTx = false;
+  const body = {};
+  if (sendKey) body.llm_key = (document.getElementById('llmKey').value || '');
+  let trimmed = false;
+  if (sendTx) {
+    const packed = operatorTranscriptPayload();
+    if (!packed) {
+      if (!keepalive) toast('This conversation is too large to store on the server', 'err');
+    } else {
+      trimmed = !!packed._trimmed;
+      body.campaign_id = _chatCampId || '_none';
+      body.transcript = { chatHistory: packed.chatHistory, chatLog: packed.chatLog };
+    }
+  }
+  if (!('llm_key' in body) && !('transcript' in body)) return;
+  _stateSending = true;
+  try {
+    await putOperatorState(body, keepalive);
+    _stateFails = 0;
+    if (trimmed && !keepalive) toast('Older turns were left off the saved transcript to fit the 1.5 MB cap', 'inf');
+  } catch (e) {
+    _stateFails += 1;
+    if (_stateFails < 3) {
+      if (sendKey) _dirtyKey = true;
+      if (sendTx) _dirtyTx = true;
+    } else if (!keepalive) {
+      toast('Could not save the API key or conversation to your account', 'err');
+    }
+    if (!keepalive) console.warn('operator state not stored', e);
+  } finally {
+    _stateSending = false;
+    if (_stateFails < 3 && (_stateAgain || _dirtyKey || _dirtyTx)) {
+      _stateAgain = false;
+      scheduleOperatorState();
+    } else {
+      _stateAgain = false;
+    }
+  }
+}
+
+function flushOperatorStateOnHide() {
+  if (!_operatorStateConfigured) return;
+  const body = { llm_key: (document.getElementById('llmKey').value || '') };
+  const packed = operatorTranscriptPayload();
+  if (packed) {
+    body.campaign_id = _chatCampId || '_none';
+    body.transcript = { chatHistory: packed.chatHistory, chatLog: packed.chatLog };
+  }
+  try {
+    fetch('/auth/operator-state', {
+      method: 'PUT',
+      credentials: 'same-origin',
+      keepalive: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  } catch (e) {}
+}
+
+function renderStoredChat() {
+  const wrap = document.getElementById('chat-msgs');
+  if (!wrap) return;
+  wrap.innerHTML = '';
+  if (!chatLog.length) {
+    chatHistory.forEach(m => {
+      if (!m || (m.role !== 'user' && m.role !== 'assistant')) return;
+      appendMsg(m.role === 'user' ? 'user' : 'assistant', String(m.content || ''));
+    });
+    return;
+  }
+  chatLog.forEach(e => {
+    if (!e) return;
+    if (e.role === 'user') appendMsg('user', String(e.content || ''));
+    else if (e.role === 'assistant') {
+      const el = appendMsg('assistant', String(e.content || ''));
+      if (e.usage) { try { _usageNote(e.usage, el); } catch (err) {} }
+    } else if (e.role === 'error') {
+      const el = appendMsg('assistant', String(e.content || ''), 'cmsg-err');
+      if (e.usage) { try { _usageNote(e.usage, el); } catch (err) {} }
+    } else if (e.role === 'tool') {
+      const result = (e.result && typeof e.result === 'object')
+        ? e.result
+        : { error: e.outcome || 'ok' };
+      appendToolTrace(e.name || 'tool', e.args || {}, result, null, false);
+    }
+  });
+}
+
+function applyStoredTranscript(t) {
+  chatHistory = (t && Array.isArray(t.chatHistory)) ? t.chatHistory : [];
+  chatLog = (t && Array.isArray(t.chatLog)) ? t.chatLog : [];
+  try { renderStoredChat(); } catch (e) { console.warn('transcript render failed', e); }
+}
+
+async function loadTranscript(campaignId) {
+  if (!_operatorStateConfigured) return;
+  const cid = campaignId || '_none';
+  const gen = ++_txLoadGen;
+  let data = null;
+  try {
+    const r = await fetch('/auth/operator-state?campaign_id=' + encodeURIComponent(cid), {
+      credentials: 'same-origin',
+      headers: { 'Accept': 'application/json' },
+    });
+    try { data = await r.json(); } catch (e) { data = null; }
+    if (!r.ok && !(data && data.error && /cannot be opened/.test(data.error))) return;
+  } catch (e) {
+    return;
+  }
+  if (gen !== _txLoadGen) return;
+  if ((_chatCampId || '_none') !== cid) return;
+  if (data && data.error && /transcript cannot be opened/.test(data.error)) {
+    toast('Saved conversation for this campaign could not be opened. It was left unchanged.', 'err');
+    return;
+  }
+  applyStoredTranscript(data && data.transcript);
+}
+
+function saveTranscriptSnapshot(campaignId, hist, log) {
+  if (!_operatorStateConfigured) return;
+  const packed = operatorTranscriptPayload(hist, log);
+  const cid = campaignId || '_none';
+  if (!packed) {
+    toast('The previous conversation was too large to store', 'err');
+    return;
+  }
+  const body = { campaign_id: cid, transcript: { chatHistory: packed.chatHistory, chatLog: packed.chatLog } };
+  if (!packed.chatHistory.length && !packed.chatLog.length) body.transcript = null;
+  putOperatorState(body).catch(e => console.warn('transcript snapshot failed', e));
+}
+
+function deleteStoredTranscript(id) {
+  if (!_operatorStateConfigured) return;
+  putOperatorState({ campaign_id: id || '_none', transcript: null })
+    .catch(e => console.warn('transcript delete failed', e));
+}
+
+async function loadOperatorState() {
+  const cid = _chatCampId || '_none';
+  let data = null;
+  try {
+    const r = await fetch('/auth/operator-state?campaign_id=' + encodeURIComponent(cid), {
+      credentials: 'same-origin',
+      headers: { 'Accept': 'application/json' },
+    });
+    try { data = await r.json(); } catch (e) { data = null; }
+    if (r.status === 401) data = null;
+  } catch (e) {
+    data = null;
+  }
+  _operatorStateConfigured = !!(data && data.configured);
+  _operatorStateReady = true;
+  const corrupt = data && data.error && /cannot be opened/.test(String(data.error));
+  if (_operatorStateConfigured) {
+    llmKeyNote('saved to your account');
+    const field = document.getElementById('llmKey');
+    const serverKey = (data && data.llm_key) || '';
+    const localKey = browserLlmKey();
+    if (serverKey && field) field.value = serverKey;
+    else if (!corrupt && localKey && field) {
+      field.value = localKey;
+      markLlmKeyDirty();
+      flushOperatorState(false);
+    }
+    if (!corrupt || (data && data.llm_key)) forgetBrowserLlmKey();
+    if (corrupt) toast(String(data.error) + ' It was not overwritten.', 'err');
+    else applyStoredTranscript(data && data.transcript);
+  } else {
+    llmKeyNote('this tab only');
+    const localKey = browserLlmKey();
+    const field = document.getElementById('llmKey');
+    if (localKey && field) field.value = localKey;
+  }
+  if (!getLlmKey()) maybePromptLlmAuth();
+  else { try { fetchModels(true); } catch (e) {} }
+}
+
 function saveLlmCfg() {
   localStorage.setItem('s.llmEndpoint', document.getElementById('llmEndpoint').value);
   verifyGateSoon('chat');   // the header's Chat link points at this same endpoint
-  // Security: the LLM API key is kept in sessionStorage (per-tab, cleared on close),
-  // never persisted to disk in localStorage.
-  sessionStorage.setItem('s.llmKey',    document.getElementById('llmKey').value);
+  // The token is sealed in the auth database for this operator. It is not
+  // written to localStorage. sessionStorage is only the fallback when the
+  // auth service has no SPOTTER_OPERATOR_STATE_KEY.
+  if (_operatorStateConfigured) markLlmKeyDirty();
+  else {
+    try { sessionStorage.setItem('s.llmKey', document.getElementById('llmKey').value); } catch (e) {}
+  }
   localStorage.setItem('s.llmModel',    document.getElementById('llmModel').value);
   localStorage.setItem('s.llmThink',    getLlmThink() ? '1' : '0');
 }
@@ -14602,7 +15046,9 @@ function _llmErrorHint(e, llmBase, llmModel) {
     return `Nothing answered at ${llmBase}. Check that Open WebUI is running and that ENDPOINT in LLM CONFIG points at it.`;
 
   if (st === 401 || st === 403)
-    return 'Open WebUI rejected the API key. Open LLM CONFIG and sign in again — the key is held in sessionStorage, so it is cleared every time this tab is closed.';
+    return _operatorStateConfigured
+      ? 'Open WebUI rejected the API key. Open LLM CONFIG and sign in again. A replacement is saved with your SPOTTER account.'
+      : 'Open WebUI rejected the API key. Open LLM CONFIG and sign in again. This install has no operator-state key, so the API key stays in this tab and is cleared when the tab closes.';
 
   if (_isToolParseFailure(st, msg))
     return `Open WebUI is reachable and the API key is valid — "${llmModel}" produced a tool call the backend's `
@@ -15261,9 +15707,10 @@ async function sendChat() {
   const text = inp.value.trim();
   if (!text) return;
   inp.value = ''; inp.style.height = '';
+  _chatTurnCamp = (getActiveCamp() || {}).id || null;
 
   appendMsg('user', text);
-  chatHistory.push({ role: 'user', content: text });
+  pushChatHistory({ role: 'user', content: text });
   _logChat({ role: 'user', content: text });
 
   const thinkEl = appendMsg('assistant', 'Thinking…');
@@ -15719,7 +16166,7 @@ If a tool returns an empty store, report exactly which data set is missing and w
       live.remove();
       thinkEl.remove();
       const replyEl = appendMsg('assistant', reply);
-      chatHistory.push({ role: 'assistant', content: reply });
+      pushChatHistory({ role: 'assistant', content: reply });
       turnUsage.ms = _turnElapsed();
       _logChat({ role: 'assistant', content: reply, model: llmModel, usage: turnUsage });
       _usageNote(turnUsage, replyEl);
@@ -15734,7 +16181,7 @@ If a tool returns an empty store, report exactly which data set is missing and w
     const el = appendMsg('assistant',
       `Error: ${e.message}${hint ? '\n\n' + hint : ''}`,
       'cmsg-err');
-    chatHistory.push({ role: 'assistant', content: `Error: ${e.message}` });
+    pushChatHistory({ role: 'assistant', content: `Error: ${e.message}` });
     /* A failed turn still burned tokens on every round it got through — record it,
        or the session totals quietly under-report exactly the turns worth studying. */
     turnUsage.ms = _turnElapsed();
@@ -15743,9 +16190,21 @@ If a tool returns an empty store, report exactly which data set is missing and w
     if (turnUsage.rounds) { _usageNote(turnUsage, el); _usageRecordTurn(turnUsage); }
     void el;
   } finally {
+    const sameTurn = _chatTurnCamp === _chatCampId;
+    _chatTurnCamp = null;
+    if (sameTurn) {
+      _dirtyTx = true;
+      flushOperatorState(false);
+    }
     document.getElementById('chatSend').disabled = false;
     inp.focus();
   }
+}
+
+function pushChatHistory(msg) {
+  if (_chatTurnCamp != null && _chatTurnCamp !== _chatCampId) return;
+  chatHistory.push(msg);
+  markTranscriptDirty();
 }
 
 /* Spinner label — say which store is being read, not always "graph". */
@@ -15772,7 +16231,7 @@ function _toolBusyLabel(name) {
 
 /* One-line trace of a tool call, so the operator sees which store answered.
    Inserted above the "Thinking…" bubble and recorded in the export transcript. */
-function appendToolTrace(name, args, result, beforeEl) {
+function appendToolTrace(name, args, result, beforeEl, record) {
   const wrap = document.getElementById('chat-msgs');
   const err  = result && result.error;
   let outcome;
@@ -15805,14 +16264,17 @@ function appendToolTrace(name, args, result, beforeEl) {
   else wrap.appendChild(div);
   wrap.scrollTop = wrap.scrollHeight;
 
-  _logChat({ role: 'tool', name, args: args || {}, outcome, result });
+  if (record !== false) _logChat({ role: 'tool', name, args: args || {}, outcome, result });
 }
 
 function clearChat() {
   chatHistory = [];
   chatLog = [];
+  _dirtyTx = false;
+  clearTimeout(_stateTimer);
   document.getElementById('chat-msgs').innerHTML = '';
   renderChatDataStrip();
+  deleteStoredTranscript(_chatCampId);
   toast('Conversation cleared', 'inf');
 }
 
@@ -15821,37 +16283,33 @@ function clearChat() {
    prompt each turn (so it names the NEW campaign) but replays chatHistory
    verbatim, so a conversation carried across a switch feeds the previous
    engagement's entities, dossiers and credentials back to the model under the
-   new campaign's name — and the model can answer from that stale context
-   without calling a single tool. exportChat() has the same problem in reverse:
-   it files whatever is in chatLog under the ACTIVE campaign's name.
-   So the transcript is reset on every scope change, tracked by campaign id
-   rather than cleared unconditionally — refreshScopedViews() also runs for
-   same-campaign events (objectives saved, sketch provisioned), and those must
-   leave an in-progress conversation alone. */
+   new campaign's name. A switch saves the transcript being left and loads the
+   one stored for the campaign being entered. refreshScopedViews() also runs
+   for same-campaign events (objectives saved, sketch provisioned), and those
+   must leave an in-progress conversation alone. */
 let _chatCampId = (getActiveCamp() || {}).id || null;
 
 function resetChatForCampaignChange() {
   const ac    = getActiveCamp();
   const newId = ac ? ac.id : null;
   if (newId === _chatCampId) return;
+  const prevId = _chatCampId;
+  const prevHist = chatHistory.slice();
+  const prevLog = chatLog.slice();
+  const skipSave = _chatSkipSave;
+  _chatSkipSave = false;
+  clearTimeout(_stateTimer);
+  _dirtyTx = false;
   _chatCampId = newId;
-
-  const had = chatHistory.length > 0 || chatLog.length > 0;
   chatHistory = [];
-  chatLog     = [];
-
+  chatLog = [];
   const wrap = document.getElementById('chat-msgs');
-  if (wrap) {
-    wrap.innerHTML = '';
-    // Only explain the wipe when there was something to wipe.
-    if (had) {
-      const div = document.createElement('div');
-      div.className = 'cmsg cmsg-scope';
-      div.innerHTML = `<div class="cmsg-bubble">CAMPAIGN SCOPE CHANGED &rarr; <b>${esc(ac ? ac.name : 'none')}</b>`
-        + ` &middot; conversation reset so the previous campaign's data cannot answer for this one</div>`;
-      wrap.appendChild(div);
-    }
-  }
+  if (wrap) wrap.innerHTML = '';
+  // Boot calls this before the account copy has loaded. Saving then would
+  // write an empty transcript over the one we are about to read.
+  if (!_operatorStateReady || !_operatorStateConfigured) return;
+  if (!skipSave) saveTranscriptSnapshot(prevId, prevHist, prevLog);
+  loadTranscript(newId);
 }
 
 /* ════════════════════════════════════════════════════════════════
@@ -16254,7 +16712,8 @@ function objOrgCardHtml(o) {
     + '<div class="obj-save-row" style="flex-wrap:wrap;">'
     + '<button type="button" class="btn" onclick="runDomainReconFromOrgCard(this)"'
     + ' title="Save objectives and run domain OSINT against this organization\'s domains — results appear in Live Analysis › Domain Recon">ENRICH DOMAIN</button>'
-    + '<button type="button" class="btn" onclick="acloneSendFromOrgCard(this)">Send URLs to Active</button></div>'
+    + '<button type="button" class="btn" onclick="acloneSendFromOrgCard(this)">Send URLs to Active</button>'
+    + '<button type="button" class="btn" onclick="aewSendFromOrgCard(this)">EyeWitness in Active</button></div>'
     + '</div>';
 }
 
@@ -16326,10 +16785,81 @@ function acloneDefaults() {
   };
 }
 
+function acloneHttrackBlob(f) {
+  return (String((f && f.value) || '') + ' ' + String((f && f.evidence) || '')).replace(/\s+/g, ' ').trim();
+}
+
+function acloneIsHttrackComment(f) {
+  // Value only. Evidence repeats the stamp, so a combined blob does not end on it.
+  const t = String((f && f.value) || '').replace(/\s+/g, ' ').trim();
+  return /^(mirrored from .+ by httrack website copier\b.*|\/?added by httrack|mirror and index made by httrack\b.*|thanks for using httrack website copier!?|={3,}\s*(?:end prologue|start epilogue)\s*={3,})$/i.test(t);
+}
+
+function acloneIsHttrackMeta(f) {
+  const low = acloneHttrackBlob(f).toLowerCase();
+  return low.indexOf('httrack') !== -1 || low.indexOf('winhttrack') !== -1
+    || low.indexOf('easy-to-use website mirror utility') !== -1;
+}
+
+/* HTTrack's local index, cookie jar, and the stamps it writes into mirrored
+   pages are not target findings. Real rows on the same mirrored page stay. */
+function acloneDropHttrackFindings(findings) {
+  const list = Array.isArray(findings) ? findings : [];
+  const byPath = new Map();
+  list.forEach(f => {
+    const p = String((f && f.source_path) || '');
+    if (!byPath.has(p)) byPath.set(p, []);
+    byPath.get(p).push(f);
+  });
+  const dropPath = new Set();
+  const injected = new Set();
+  byPath.forEach((group, p) => {
+    const blob = group.map(acloneHttrackBlob).join('\n').toLowerCase();
+    const indexPage = blob.indexOf('easy-to-use website mirror utility') !== -1
+      || blob.indexOf('thanks for using httrack') !== -1
+      || blob.indexOf('mirror and index made by httrack') !== -1
+      || blob.indexOf('local index - httrack') !== -1
+      || (blob.indexOf('index of locally available sites') !== -1 && blob.indexOf('httrack') !== -1);
+    if (indexPage && (blob.indexOf('httrack') !== -1 || blob.indexOf('winhttrack') !== -1)) dropPath.add(p);
+    const base = p.split('/').pop().toLowerCase();
+    if (base === 'cookies.txt' && (blob.indexOf('httrack website copier cookie file') !== -1
+        || blob.indexOf('netscape cookies') !== -1)) dropPath.add(p);
+    if (group.some(f => f && f.category === 'html_comment' && /^\/?added by httrack$/i.test(String(f.value || '').trim()))) {
+      injected.add(p);
+    }
+  });
+  return list.filter(f => {
+    if (!f || typeof f !== 'object') return false;
+    const p = String(f.source_path || '');
+    if (dropPath.has(p)) return false;
+    if (f.category === 'html_comment' && acloneIsHttrackComment(f)) return false;
+    if (f.category === 'meta' && acloneIsHttrackMeta(f)) return false;
+    if (injected.has(p) && f.category === 'meta'
+        && /^content-type\s*=\s*text\/html\s*;\s*charset\s*=/i.test(String(f.value || '').trim())) return false;
+    return true;
+  });
+}
+
 function acloneNormaliseJobs(jobs) {
   if (!Array.isArray(jobs)) return [];
   return jobs.slice(0, 50).map(j => {
     if (!j || typeof j !== 'object') return null;
+    const rawFindings = Array.isArray(j.findings) ? j.findings.slice(0, 400) : [];
+    const findings = acloneDropHttrackFindings(rawFindings);
+    const kept = new Set(findings);
+    const summary = (j.summary && typeof j.summary === 'object') ? { ...j.summary } : {};
+    let highDrop = 0;
+    rawFindings.forEach(f => {
+      if (!f || kept.has(f)) return;
+      const k = String(f.category || '');
+      if (summary[k] != null) {
+        const n = Number(summary[k]) - 1;
+        if (n > 0) summary[k] = n;
+        else delete summary[k];
+      }
+      if (f.severity === 'high' || f.severity === 'critical') highDrop++;
+    });
+    const dropped = rawFindings.length - findings.length;
     return {
       id: String(j.id || j.job_id || ''),
       url: String(j.url || '').slice(0, 2048),
@@ -16341,10 +16871,10 @@ function acloneNormaliseJobs(jobs) {
       bytes: Number(j.bytes || 0),
       elapsed: Number(j.elapsed || j.elapsed_seconds || 0),
       options: (j.options && typeof j.options === 'object') ? j.options : acloneDefaults(),
-      summary: (j.summary && typeof j.summary === 'object') ? j.summary : {},
-      finding_count: Number(j.finding_count || 0),
-      high_or_critical: Number(j.high_or_critical || 0),
-      findings: Array.isArray(j.findings) ? j.findings.slice(0, 400) : [],
+      summary,
+      finding_count: Math.max(0, Number(j.finding_count || 0) - dropped),
+      high_or_critical: Math.max(0, Number(j.high_or_critical || 0) - highDrop),
+      findings,
       ingested: j.ingested && typeof j.ingested === 'object' ? j.ingested : null,
       progress: (j.progress && typeof j.progress === 'object') ? j.progress : {},
       warnings: Array.isArray(j.warnings) ? j.warnings.map(w => String(w).slice(0, 300)).slice(0, 40) : [],
@@ -16540,6 +17070,170 @@ function acloneLooksLikeUrl(s) {
   return '';
 }
 
+/* Ports and banners worth an HTTP clone. SSH, SMB, and the other
+   non-web services on the same host are left out. */
+const ACLONE_WEB_PORTS = new Set([80, 81, 443, 591, 8000, 8008, 8080, 8081, 8443, 8888, 9443, 10443]);
+const ACLONE_TLS_PORTS = new Set([443, 8443, 9443, 10443]);
+const ACLONE_WEB_BANNER = /\bhttps?\b|nginx|apache|httpd|\biis\b|lighttpd|caddy|tomcat|jetty|gunicorn|litespeed|cherokee|microsoft-httpapi|httpapi|\bwww\b/i;
+
+function acloneNameList(v) {
+  if (!v) return [];
+  if (Array.isArray(v)) return v.map(x => String(x || '').trim()).filter(Boolean);
+  const s = String(v).trim();
+  if (!s) return [];
+  if (s.charAt(0) === '[') {
+    try {
+      const arr = JSON.parse(s);
+      if (Array.isArray(arr)) return arr.map(x => String(x || '').trim()).filter(Boolean);
+    } catch (e) {}
+  }
+  return s.split(/[\s,;]+/).map(x => x.trim()).filter(Boolean);
+}
+
+function acloneBareHost(s) {
+  let h = String(s || '').trim().replace(/\.$/, '');
+  if (!h) return '';
+  h = h.replace(/^https?:\/\//i, '').split('/')[0];
+  if (h.charAt(0) === '[') {
+    const end = h.indexOf(']');
+    return end > 1 ? h.slice(1, end) : '';
+  }
+  if (/^[^:]+:\d+$/.test(h)) h = h.replace(/:\d+$/, '');
+  return h;
+}
+
+function acloneHostToken(s) {
+  let t = acloneBareHost(s).toLowerCase();
+  if (t.endsWith('$')) t = t.slice(0, -1);
+  return t;
+}
+
+function acloneIsIp(host) {
+  const h = acloneBareHost(host);
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) return true;
+  return h.includes(':');
+}
+
+function acloneServicePort(rec) {
+  const name = String((rec && rec.name) || '');
+  const m = name.match(/^(\d{1,5})\/(?:tcp|udp)\b/i);
+  if (m) {
+    const n = parseInt(m[1], 10);
+    if (n > 0 && n <= 65535) return n;
+  }
+  const n = parseInt(rec && rec.port, 10);
+  if (n > 0 && n <= 65535) return n;
+  return 0;
+}
+
+function acloneServiceIsWeb(rec) {
+  if (!rec) return false;
+  const blob = [rec.name, rec.product, rec.detail, rec.service].filter(Boolean).join(' ');
+  if (ACLONE_WEB_BANNER.test(blob)) return true;
+  return ACLONE_WEB_PORTS.has(acloneServicePort(rec));
+}
+
+function acloneServiceHttps(rec) {
+  const blob = [rec && rec.name, rec && rec.product, rec && rec.detail].filter(Boolean).join(' ');
+  if (/\bhttps\b/i.test(blob)) return true;
+  return ACLONE_TLS_PORTS.has(acloneServicePort(rec));
+}
+
+/* One URL per service: the first hostname, otherwise the host IP.
+   Further names on that service are the same site. */
+function acloneServiceHost(rec) {
+  const names = acloneNameList(rec && rec.hostnames);
+  const named = names.find(n => n && !acloneIsIp(n));
+  if (named) return acloneBareHost(named);
+  const ip = String((rec && (rec.host_ip || rec.ip)) || '').trim();
+  if (ip) return acloneBareHost(ip);
+  return names[0] ? acloneBareHost(names[0]) : '';
+}
+
+function acloneBuildUrl(host, https, port) {
+  let h = acloneBareHost(host);
+  if (!h) return '';
+  const scheme = https ? 'https' : 'http';
+  const defPort = https ? 443 : 80;
+  const p = Number(port) || 0;
+  if (h.includes(':') && !h.startsWith('[')) h = '[' + h + ']';
+  return scheme + '://' + h + (p && p !== defPort ? ':' + p : '');
+}
+
+function acloneUrlFromService(rec) {
+  if (!acloneServiceIsWeb(rec)) return '';
+  const host = acloneServiceHost(rec);
+  if (!host) return '';
+  return acloneBuildUrl(host, acloneServiceHttps(rec), acloneServicePort(rec));
+}
+
+function acloneHostKeys(rec) {
+  const keys = new Set();
+  if (!rec) return keys;
+  ['name', 'ip', 'fqdn', 'hostname', 'dnsHostname', 'dnshostname', 'samaccountname', 'host_ip'].forEach(k => {
+    const t = acloneHostToken(rec[k]);
+    if (t) keys.add(t);
+  });
+  acloneNameList(rec.hostnames).forEach(h => {
+    const t = acloneHostToken(h);
+    if (t) keys.add(t);
+  });
+  return keys;
+}
+
+function acloneServicesForHost(rec) {
+  const keys = acloneHostKeys(rec);
+  if (!keys.size) return [];
+  return Object.values(_assetRowsById || {}).filter(r => {
+    if (!r || String(r.type || '').toUpperCase() !== 'SERVICE') return false;
+    const sk = new Set();
+    [r.host_ip, r.ip].forEach(v => {
+      const t = acloneHostToken(v);
+      if (t) sk.add(t);
+    });
+    acloneNameList(r.hostnames).forEach(h => {
+      const t = acloneHostToken(h);
+      if (t) sk.add(t);
+    });
+    for (const k of keys) if (sk.has(k)) return true;
+    return false;
+  });
+}
+
+function aclonePushUrl(out, u) {
+  const n = acloneLooksLikeUrl(u);
+  if (n && out.indexOf(n) === -1) out.push(n);
+}
+
+function acloneUrlsFromAsset(rec) {
+  const out = [];
+  if (!rec) return out;
+  const typ = String(rec.type || '').toUpperCase();
+  if (ACLONE_CLONEABLE.has(typ)) {
+    aclonePushUrl(out, rec.detail || rec.url || rec.name || rec.fqdn);
+    return out;
+  }
+  if (typ === 'SERVICE') {
+    aclonePushUrl(out, acloneUrlFromService(rec));
+    return out;
+  }
+  if (typ === 'HOST' || typ === 'IP') {
+    acloneServicesForHost(rec).forEach(svc => aclonePushUrl(out, acloneUrlFromService(svc)));
+    return out;
+  }
+  aclonePushUrl(out, rec.detail || rec.url || rec.name || rec.fqdn);
+  return out;
+}
+
+function acloneRecordFromCheckbox(cb) {
+  const row = cb && cb.closest ? cb.closest('tr') : null;
+  const id = row && row.dataset.aid;
+  if (id && _assetRowsById && _assetRowsById[id]) return _assetRowsById[id];
+  const label = (cb && cb.dataset && cb.dataset.label) || '';
+  if (!label) return null;
+  return Object.values(_assetRowsById || {}).find(r => r && (String(r.name || '') === label || String(r.id || '') === label)) || null;
+}
+
 function acloneCandidateUrls() {
   const out = [];
   const add = (u) => { const n = acloneLooksLikeUrl(u); if (n && !out.includes(n)) out.push(n); };
@@ -16558,9 +17252,10 @@ function acloneCandidateUrls() {
   try {
     const rows = Object.values(_assetRowsById || {});
     rows.forEach(r => {
-      if (r && ACLONE_CLONEABLE.has(String(r.type || '').toUpperCase())) {
-        add(r.detail || r.url || r.name || r.fqdn);
-      }
+      if (!r) return;
+      const typ = String(r.type || '').toUpperCase();
+      if (ACLONE_CLONEABLE.has(typ)) add(r.detail || r.url || r.name || r.fqdn);
+      else if (typ === 'SERVICE') add(acloneUrlFromService(r));
     });
   } catch {}
   try {
@@ -16578,17 +17273,46 @@ function acloneFillFromCampaign() {
   if (!urls.length) toast('No URLs or domains found in Objectives, Targets or the form', 'inf');
 }
 
-function acloneSend(url, source) {
+function acloneSendMany(urls, source) {
   const ac = getActiveCamp();
   if (!ac) { toast('Create a campaign first', 'err'); return; }
-  const n = acloneLooksLikeUrl(url);
-  if (!n) { toast('That does not look like a URL or domain', 'err'); return; }
-  ac._aclonePending = n;
+  const list = [];
+  (urls || []).forEach(u => aclonePushUrl(list, u));
+  if (!list.length) { toast('That does not look like a URL or domain', 'err'); return; }
+  ac._aclonePending = list[0];
+  ac._acloneQueue = list;
   setActiveCamp(ac);
   sw('active');
   const inp = document.getElementById('aclone-url');
-  if (inp) inp.value = n;
-  toast('Ready to clone in Active — review options and start' + (source ? ' (' + source + ')' : ''), 'ok');
+  if (inp) inp.value = list[0];
+  acloneRenderQueue();
+  const where = source ? ' (' + source + ')' : '';
+  toast(list.length > 1
+    ? ('Ready to clone in Active — ' + list.length + ' web services queued. Review options and start' + where)
+    : ('Ready to clone in Active — review options and start' + where), 'ok');
+}
+
+function acloneSend(url, source) {
+  acloneSendMany([url], source);
+}
+
+function acloneRenderQueue() {
+  const el = document.getElementById('aclone-queue');
+  if (!el) return;
+  const ac = getActiveCamp();
+  const q = (ac && Array.isArray(ac._acloneQueue)) ? ac._acloneQueue.filter(Boolean) : [];
+  if (q.length < 2) { el.innerHTML = ''; return; }
+  el.innerHTML = '<div class="aclone-queue-lab">Web services to clone</div>'
+    + q.map(u => '<button type="button" class="btn aclone-q" data-url="' + esc(u)
+      + '" title="' + esc(u) + '" onclick="acloneUseQueued(this)">' + esc(u) + '</button>').join('');
+}
+
+function acloneUseQueued(btn) {
+  const u = (btn && btn.getAttribute('data-url')) || '';
+  const inp = document.getElementById('aclone-url');
+  if (!u || !inp) return;
+  inp.value = u;
+  try { inp.focus(); } catch (e) {}
 }
 
 function acloneSendFromOrgCard(btn) {
@@ -16645,23 +17369,246 @@ function acloneSendFromDomainRecon() {
 
 function acloneSendSelectedAssets() {
   const cbs = [...document.querySelectorAll('#pnl-targets .trow-cb:checked')];
+  if (!cbs.length) {
+    toast('Select a website, domain, or a host with a web service', 'err');
+    return;
+  }
   const urls = [];
+  let sawAsset = false;
   cbs.forEach(cb => {
-    const row = cb.closest('tr');
-    const id = row && row.dataset.aid;
-    const rec = (id && _assetRowsById[id]) || null;
-    const typ = String((rec && rec.type) || '').toUpperCase();
-    const raw = (rec && (rec.detail || rec.url || rec.name || rec.fqdn)) || cb.dataset.label || '';
-    if (ACLONE_CLONEABLE.has(typ) || acloneLooksLikeUrl(raw)) {
-      const n = acloneLooksLikeUrl(raw);
-      if (n) urls.push(n);
+    const rec = acloneRecordFromCheckbox(cb);
+    if (rec) sawAsset = true;
+    acloneUrlsFromAsset(rec).forEach(u => { if (urls.indexOf(u) === -1) urls.push(u); });
+    if (!rec) {
+      const n = acloneLooksLikeUrl(cb.dataset.label || '');
+      if (n && urls.indexOf(n) === -1) urls.push(n);
     }
   });
-  if (!urls.length) { toast('Select a website, domain or subdomain first', 'err'); return; }
-  acloneSend(urls[0], 'Targets');
+  if (!urls.length) {
+    toast(sawAsset
+      ? 'Selected hosts have no web service to clone'
+      : 'Select a website, domain, or a host with a web service', 'err');
+    return;
+  }
+  acloneSendMany(urls, 'Targets');
 }
 
+const ACTIVE_CALLS_MAX = 500;
+
+function activeCallsKey() { return 's.activeCalls' + campSuffix(); }
+
+function getActiveCalls() {
+  try {
+    const v = JSON.parse(localStorage.getItem(activeCallsKey()) || '[]');
+    return Array.isArray(v) ? v : [];
+  } catch (e) { return []; }
+}
+
+function saveActiveCalls(rows) {
+  const list = (rows || []).slice(-ACTIVE_CALLS_MAX);
+  try { localStorage.setItem(activeCallsKey(), JSON.stringify(list)); } catch (e) {}
+  return list;
+}
+
+function activeCallKey(r) {
+  return [r && r.tool || '', r && r.target || '', r && r.reason || ''].join('\n');
+}
+
+function activeLatestMap(rows) {
+  const map = new Map();
+  (rows || []).forEach(r => map.set(activeCallKey(r), r));
+  return map;
+}
+
+function activeEventKey(r) {
+  return [r.ts, r.tool, r.target, r.status, r.job_id || '', r.detail || ''].join('\n');
+}
+
+function activeAppend(row, opts) {
+  const ev = {
+    id: 'ac-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
+    ts: (row && row.ts) || new Date().toISOString(),
+    tool: String((row && row.tool) || ''),
+    target: String((row && row.target) || ''),
+    host: String((row && row.host) || ''),
+    port: (row && row.port != null && row.port !== '') ? String(row.port) : '',
+    reason: String((row && row.reason) || ''),
+    status: String((row && row.status) || ''),
+    detail: String((row && row.detail) || '').slice(0, 240),
+    via: String((row && row.via) || ''),
+    job_id: String((row && row.job_id) || ''),
+    source: String((row && row.source) || ''),
+  };
+  const rows = getActiveCalls();
+  rows.push(ev);
+  saveActiveCalls(rows);
+  if (!opts || opts.render !== false) activeRenderCalls();
+  return ev;
+}
+
+/* Domain Recon lists target HTTP here. A call already waiting is not listed again. */
+function activeEnqueueDirect(calls, source) {
+  const incoming = Array.isArray(calls) ? calls : [];
+  if (!incoming.length) return 0;
+  const latest = activeLatestMap(getActiveCalls());
+  let n = 0;
+  incoming.forEach(c => {
+    if (!c || !c.target) return;
+    const draft = {
+      tool: String(c.tool || 'http-get'),
+      target: String(c.target),
+      host: c.host == null ? '' : String(c.host),
+      port: c.port == null ? '' : String(c.port),
+      reason: c.reason == null ? '' : String(c.reason),
+    };
+    const prev = latest.get(activeCallKey(draft));
+    if (prev && prev.status === 'queued') return;
+    const saved = activeAppend({
+      tool: draft.tool, target: draft.target, host: draft.host, port: draft.port,
+      reason: draft.reason, status: 'queued', detail: 'listed for the Active tab',
+      via: '', job_id: '', source: String(source || 'domain-recon'),
+    }, { render: false });
+    latest.set(activeCallKey(saved), saved);
+    n++;
+  });
+  if (n) activeRenderCalls();
+  return n;
+}
+
+function activeMergeServerLog(jobId, serverRows) {
+  if (!Array.isArray(serverRows) || !serverRows.length) return 0;
+  const rows = getActiveCalls();
+  const seen = new Set(rows.map(activeEventKey));
+  let n = 0;
+  serverRows.forEach(r => {
+    if (!r || typeof r !== 'object') return;
+    const ev = {
+      ts: String(r.ts || ''),
+      tool: String(r.tool || ''),
+      target: String(r.target || ''),
+      host: '',
+      port: '',
+      reason: '',
+      status: String(r.status || ''),
+      detail: String(r.detail || '').slice(0, 240),
+      via: String(r.via || ''),
+      job_id: String(jobId || ''),
+      source: 'site-clone',
+    };
+    if (!ev.ts || !ev.tool) return;
+    ev.id = 'srv-' + [ev.ts, ev.tool, ev.target, ev.status, ev.job_id].join('|');
+    if (seen.has(activeEventKey(ev))) return;
+    seen.add(activeEventKey(ev));
+    rows.push(ev);
+    n++;
+  });
+  if (n) {
+    saveActiveCalls(rows);
+    activeRenderCalls();
+  }
+  return n;
+}
+
+function activeDismiss(id) {
+  const rows = getActiveCalls();
+  const row = rows.find(r => r.id === id);
+  if (!row) return;
+  const latest = activeLatestMap(rows).get(activeCallKey(row));
+  if (!latest || latest.status !== 'queued') return;
+  activeAppend({
+    tool: row.tool, target: row.target, host: row.host, port: row.port,
+    reason: row.reason, status: 'dismissed', detail: 'dismissed',
+    via: 'active', job_id: row.job_id || '', source: 'active',
+  });
+}
+
+function activeUseInClone(id) {
+  const rows = getActiveCalls();
+  const row = rows.find(r => r.id === id);
+  if (!row) return;
+  const latest = activeLatestMap(rows).get(activeCallKey(row));
+  if (!latest || latest.status !== 'queued') return;
+  const url = acloneLooksLikeUrl(row.target);
+  if (!url) { toast('That call has no HTTP URL for Site Clone', 'err'); return; }
+  const inp = document.getElementById('aclone-url');
+  if (inp) inp.value = url;
+  activeAppend({
+    tool: row.tool, target: row.target, host: row.host, port: row.port, reason: row.reason,
+    status: 'sent', detail: 'handed to Site Clone', via: 'active', job_id: '', source: 'active',
+  });
+  toast('URL is in Site Clone. Review options, then start the clone.', 'ok');
+  try { if (inp) inp.focus(); } catch (e) {}
+}
+
+function activeRenderCalls() {
+  const host = document.getElementById('active-calls');
+  if (!host) return;
+  const rows = getActiveCalls();
+  const queued = [];
+  activeLatestMap(rows).forEach(r => {
+    if (r && r.status === 'queued' && r.tool === 'http-get') queued.push(r);
+  });
+  const log = rows.slice().reverse();
+  const shown = log.slice(0, 80);
+  const queueHtml = queued.length
+    ? '<div class="aclone-queue-lab" style="margin-bottom:6px;">Waiting</div>'
+      + queued.map(r => '<div class="aclone-job">'
+        + '<div class="aclone-job-hd">'
+        + '<span class="aclone-st aclone-st-queued">queued</span>'
+        + '<span style="word-break:break-all;">' + esc(r.target) + '</span>'
+        + '<span style="font-family:var(--mono);font-size:9px;color:var(--dim);">'
+        + esc([r.reason, r.ts].filter(Boolean).join(' · ')) + '</span>'
+        + '<button class="btn" type="button" data-active-act="clone" data-active-id="' + esc(r.id) + '">Use in Site Clone</button>'
+        + '<button class="btn" type="button" data-active-act="dismiss" data-active-id="' + esc(r.id) + '">Dismiss</button>'
+        + '</div></div>').join('')
+    : '';
+  const logHtml = rows.length
+    ? '<div class="aclone-queue-lab" style="margin:10px 0 6px;">Call log'
+      + (log.length > shown.length ? (' · newest ' + shown.length + ' of ' + log.length) : (' · ' + log.length))
+      + '</div>'
+      + '<div class="tw"><table class="dt aclone-find-tbl"><thead><tr>'
+      + '<th>Time</th><th>Tool</th><th>Target</th><th>Status</th><th>Detail</th><th>Via</th>'
+      + '</tr></thead><tbody>'
+      + shown.map(r => '<tr>'
+        + '<td style="font-family:var(--mono);font-size:9px;white-space:nowrap;">' + esc(r.ts || '') + '</td>'
+        + '<td>' + esc(r.tool || '') + '</td>'
+        + '<td style="word-break:break-all;">' + esc(r.target || '') + '</td>'
+        + '<td>' + esc(r.status || '') + '</td>'
+        + '<td>' + esc(r.detail || '') + '</td>'
+        + '<td>' + esc(r.via || '') + '</td>'
+        + '</tr>').join('')
+      + '</tbody></table></div>'
+    : '<div style="font-family:var(--mono);font-size:9px;color:var(--dim);">No external calls yet for this campaign.</div>';
+  host.innerHTML = queueHtml + logHtml;
+}
+
+function activeExportCalls(fmt) {
+  const rows = getActiveCalls();
+  if (!rows.length) { toast('No external calls to export', 'err'); return; }
+  const ac = getActiveCamp();
+  const camp = String((ac && ac.name) || 'campaign').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'campaign';
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+  if (fmt === 'json') {
+    _downloadBlob(JSON.stringify(rows, null, 2), 'SPOTTER_ActiveCalls_' + camp + '_' + stamp + '.json', 'application/json;charset=utf-8');
+    return;
+  }
+  const cols = ['ts', 'tool', 'target', 'status', 'detail', 'via', 'job_id', 'reason', 'source', 'host', 'port'];
+  const lines = [_csvRow(cols)];
+  rows.forEach(r => lines.push(_csvRow(cols.map(k => (r[k] == null ? '' : r[k])))));
+  _downloadBlob(lines.join('\r\n'), 'SPOTTER_ActiveCalls_' + camp + '_' + stamp + '.csv', 'text/csv;charset=utf-8');
+}
+
+document.addEventListener('click', function (e) {
+  const btn = e.target && e.target.closest && e.target.closest('[data-active-act]');
+  if (!btn) return;
+  const id = btn.getAttribute('data-active-id') || '';
+  const act = btn.getAttribute('data-active-act');
+  if (act === 'dismiss') activeDismiss(id);
+  else if (act === 'clone') activeUseInClone(id);
+});
+
 let _acloneTimer = null;
+let _acloneFiles = null;
 function acloneLoad() {
   const ac = getActiveCamp();
   const nocamp = document.getElementById('aclone-nocampaign');
@@ -16679,22 +17626,58 @@ function acloneLoad() {
   }
   const inp = document.getElementById('aclone-url');
   if (inp && ac._aclonePending) { inp.value = ac._aclonePending; delete ac._aclonePending; setActiveCamp(ac); }
+  acloneRenderQueue();
   acloneFillFromCampaign();
   acloneRender();
   const running = acloneGetJobs().some(j => j.status === 'queued' || j.status === 'running');
+  const hist = document.getElementById('aclone-history');
+  if (running && hist && hist.dataset.user !== '1') acloneOpenHistory();
   if (running) acloneStartPoll();
+  if (typeof aewLoad === 'function') aewLoad();
+}
+
+function acloneHistorySummary(jobs) {
+  const el = document.getElementById('aclone-history-sum');
+  if (!el) return;
+  const n = (jobs || []).length;
+  const running = (jobs || []).filter(j => j.status === 'queued' || j.status === 'running').length;
+  if (!n) el.textContent = 'Clone history';
+  else if (running) el.textContent = 'Clone history (' + n + ' · ' + running + ' running)';
+  else el.textContent = 'Clone history (' + n + ')';
+}
+
+function acloneBindHistory() {
+  const det = document.getElementById('aclone-history');
+  if (!det || det.dataset.bound === '1') return;
+  det.dataset.bound = '1';
+  det.addEventListener('toggle', () => {
+    if (det.dataset.prog === '1') { delete det.dataset.prog; return; }
+    det.dataset.user = '1';
+  });
+}
+
+function acloneOpenHistory() {
+  const det = document.getElementById('aclone-history');
+  if (!det || det.open) return;
+  det.dataset.prog = '1';
+  det.open = true;
 }
 
 function acloneRender() {
+  activeRenderCalls();
+  const jobs = acloneGetJobs();
+  if (_acloneFiles && !jobs.some(j => j.id === _acloneFiles.jobId)) acloneCloseFiles();
+  acloneHistorySummary(jobs);
+  acloneBindHistory();
   const host = document.getElementById('aclone-jobs');
   if (!host) return;
-  const jobs = acloneGetJobs().slice().reverse();
-  if (!jobs.length) {
+  const view = jobs.slice().reverse();
+  if (!view.length) {
     host.innerHTML = '<div style="font-family:var(--mono);font-size:9px;color:var(--dim);margin-top:12px;">No clone jobs yet for this campaign.</div>';
     document.getElementById('aclone-findings').innerHTML = '';
     return;
   }
-  host.innerHTML = jobs.map(j => {
+  host.innerHTML = view.map(j => {
     const prog = j.progress || {};
     const dnsLab = (j.dns && j.dns.label) ? ('DNS: ' + j.dns.label) : '';
     const rag = (j.ingested && j.ingested.site_rag) || j.site_rag || null;
@@ -16714,6 +17697,7 @@ function acloneRender() {
       ragLab,
     ].filter(Boolean).join(' · ');
     const actions = [];
+    actions.push('<button class="btn" type="button" onclick="acloneOpenFiles(\'' + esc(j.id) + '\')">Files</button>');
     if (j.status === 'queued' || j.status === 'running')
       actions.push('<button class="btn" type="button" onclick="acloneCancel(\'' + esc(j.id) + '\')">Cancel</button>');
     if (j.status === 'failed' || j.status === 'cancelled')
@@ -16834,6 +17818,432 @@ async function acloneViewSource(btn) {
   }
 }
 
+const ACLONE_FILE_ROOTS = [
+  { id: 'mirror', label: 'Mirror' },
+  { id: 'deobf', label: 'Deobfuscated' },
+  { id: 'ocr', label: 'OCR' },
+];
+
+function acloneFormatSize(n) {
+  n = Number(n) || 0;
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (Math.round(n / 102.4) / 10) + ' KB';
+  return (Math.round(n / (1024 * 102.4)) / 10) + ' MB';
+}
+
+function acloneDownloadName(name) {
+  const base = String(name || 'download').split(/[/\\]/).pop() || 'download';
+  const clean = base.replace(/[\r\n\0"<>]/g, '_').slice(0, 180);
+  return clean || 'download';
+}
+
+function acloneFileHref(campaignId, jobId, path, download) {
+  const camp = String(campaignId || '');
+  const job = String(jobId || '');
+  if (!/^[A-Za-z0-9._-]{1,80}$/.test(camp) || !/^[A-Za-z0-9._-]{1,80}$/.test(job)) return '';
+  const raw = String(path || '').replace(/\\/g, '/');
+  if (raw.indexOf('\0') !== -1) return '';
+  const parts = raw.split('/').filter(function (p) { return p && p !== '.'; });
+  if (!parts.length || parts.some(function (p) { return p === '..'; })) return '';
+  if (['mirror', 'deobf', 'ocr'].indexOf(parts[0]) === -1) return '';
+  const enc = parts.map(function (p) { return encodeURIComponent(p); }).join('/');
+  return '/clone-files/' + encodeURIComponent(camp) + '/' + encodeURIComponent(job) + '/'
+    + enc + (download ? '?dl=1' : '');
+}
+
+function acloneCloseFiles() {
+  _acloneFiles = null;
+  const host = document.getElementById('aclone-browser');
+  if (host) host.replaceChildren();
+}
+
+function acloneFilesFiltered() {
+  const st = _acloneFiles;
+  if (!st) return [];
+  const q = String(st.filter || '').trim().toLowerCase();
+  const rows = st.entries || [];
+  if (!q) return rows;
+  return rows.filter(function (e) {
+    return String(e.name || '').toLowerCase().indexOf(q) !== -1;
+  });
+}
+
+function aclonePaintFileList() {
+  const list = document.getElementById('aclone-b-list');
+  const st = _acloneFiles;
+  if (!list || !st) return;
+  list.replaceChildren();
+  if (st.loading) {
+    const p = document.createElement('div');
+    p.className = 'aclone-b-empty';
+    p.textContent = 'Loading…';
+    list.appendChild(p);
+    return;
+  }
+  if (st.error) {
+    const p = document.createElement('div');
+    p.className = 'aclone-b-empty';
+    p.textContent = st.error;
+    list.appendChild(p);
+    return;
+  }
+  const rows = acloneFilesFiltered();
+  if (!rows.length) {
+    const p = document.createElement('div');
+    p.className = 'aclone-b-empty';
+    p.textContent = st.filter
+      ? 'No names match that filter.'
+      : (st.path ? 'This folder is empty.' : 'No mirror, deobfuscated JavaScript, or OCR files for this job yet.');
+    list.appendChild(p);
+    return;
+  }
+  const ac = getActiveCamp();
+  rows.forEach(function (entry) {
+    const row = document.createElement('div');
+    row.className = 'aclone-b-row';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'aclone-b-ent';
+    btn.textContent = entry.kind === 'dir' ? (entry.name + '/') : entry.name;
+    if (st.preview && st.preview.path === entry.path) btn.setAttribute('aria-current', 'true');
+    btn.addEventListener('click', function () {
+      if (entry.kind === 'dir') acloneLoadFiles(entry.path);
+      else aclonePreviewCloneFile(entry);
+    });
+    row.appendChild(btn);
+    if (entry.kind === 'file') {
+      const size = document.createElement('span');
+      size.className = 'aclone-b-size';
+      size.textContent = acloneFormatSize(entry.size);
+      row.appendChild(size);
+      const href = ac ? acloneFileHref(ac.id, st.jobId, entry.path, true) : '';
+      if (href) {
+        const a = document.createElement('a');
+        a.className = 'btn aclone-b-dl';
+        a.href = href;
+        a.setAttribute('download', acloneDownloadName(entry.name));
+        a.textContent = 'Download';
+        row.appendChild(a);
+      }
+    }
+    list.appendChild(row);
+  });
+  if (st.truncated) {
+    const note = document.createElement('div');
+    note.className = 'aclone-b-empty';
+    note.textContent = 'Showing the first 2000 names in this folder.';
+    list.appendChild(note);
+  }
+}
+
+function aclonePaintPreview() {
+  const pane = document.getElementById('aclone-b-preview');
+  const st = _acloneFiles;
+  if (!pane || !st) return;
+  pane.replaceChildren();
+  const preview = st.preview;
+  if (!preview) {
+    const p = document.createElement('div');
+    p.className = 'aclone-b-empty';
+    p.textContent = 'Select a file to preview it, or download it from the list.';
+    pane.appendChild(p);
+    return;
+  }
+  const title = document.createElement('div');
+  title.className = 'aclone-b-title';
+  title.textContent = preview.name || preview.path || 'File';
+  pane.appendChild(title);
+  const meta = document.createElement('div');
+  meta.className = 'aclone-b-hint';
+  if (preview.kind === 'loading') {
+    meta.textContent = 'Loading…';
+    pane.appendChild(meta);
+    return;
+  }
+  const ac = getActiveCamp();
+  const href = (ac && preview.path) ? acloneFileHref(ac.id, st.jobId, preview.path, true) : '';
+  if (preview.kind === 'text') {
+    meta.textContent = acloneFormatSize(preview.size)
+      + (preview.truncated ? ' · showing the first 96 KB' : '')
+      + ' · shown as text. Secret-shaped strings in the preview are masked. Download is the stored file.';
+  } else if (preview.kind === 'image') {
+    meta.textContent = acloneFormatSize(preview.size) + ' · image preview. Download is the stored file.';
+  } else if (preview.kind === 'error') {
+    meta.textContent = preview.error || 'Could not preview this file.';
+  } else {
+    meta.textContent = acloneFormatSize(preview.size) + ' · no preview for this file type. Download is the stored file.';
+  }
+  pane.appendChild(meta);
+  if (href && preview.kind !== 'error') {
+    const a = document.createElement('a');
+    a.className = 'btn aclone-b-dl';
+    a.href = href;
+    a.style.margin = '8px 0 0';
+    a.setAttribute('download', acloneDownloadName(preview.name));
+    a.textContent = 'Download';
+    pane.appendChild(a);
+  }
+  if (preview.kind === 'text') {
+    const pre = document.createElement('pre');
+    pre.className = 'aclone-b-pre';
+    pre.id = 'aclone-b-pre';
+    pre.textContent = preview.text || '';
+    pane.appendChild(pre);
+  } else if (preview.kind === 'image') {
+    const inline = ac ? acloneFileHref(ac.id, st.jobId, preview.path, false) : '';
+    if (inline) {
+      const img = document.createElement('img');
+      img.className = 'aclone-b-img';
+      img.alt = preview.name || 'Cloned image';
+      img.addEventListener('error', function () {
+        const fail = document.createElement('div');
+        fail.className = 'aclone-b-empty';
+        fail.textContent = 'Could not load the image. Download the stored file instead.';
+        img.replaceWith(fail);
+      });
+      img.src = inline;
+      pane.appendChild(img);
+    }
+  }
+}
+
+function aclonePaintCrumbs() {
+  const host = document.getElementById('aclone-b-crumb');
+  const st = _acloneFiles;
+  if (!host || !st) return;
+  host.replaceChildren();
+  const parts = st.path ? String(st.path).split('/').filter(Boolean) : [];
+  const home = document.createElement('button');
+  home.type = 'button';
+  home.className = 'btn';
+  home.textContent = 'Roots';
+  home.addEventListener('click', function () { acloneLoadFiles(''); });
+  host.appendChild(home);
+  parts.forEach(function (part, i) {
+    const sep = document.createElement('span');
+    sep.textContent = '/';
+    sep.style.color = 'var(--dim)';
+    host.appendChild(sep);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn';
+    btn.textContent = part;
+    const target = parts.slice(0, i + 1).join('/');
+    btn.addEventListener('click', function () { acloneLoadFiles(target); });
+    host.appendChild(btn);
+  });
+}
+
+function acloneSyncFileRoots() {
+  const st = _acloneFiles;
+  if (!st) return;
+  ACLONE_FILE_ROOTS.forEach(function (root) {
+    const btn = document.getElementById('aclone-b-root-' + root.id);
+    if (!btn) return;
+    const on = st.path === root.id || String(st.path || '').indexOf(root.id + '/') === 0;
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+}
+
+function acloneEnsureFilesShell() {
+  const host = document.getElementById('aclone-browser');
+  const st = _acloneFiles;
+  if (!host || !st) return;
+  if (host.dataset.job === st.jobId && host.firstChild) {
+    const title = document.getElementById('aclone-b-title');
+    if (title) title.textContent = st.url || 'Clone files';
+    acloneSyncFileRoots();
+    aclonePaintCrumbs();
+    aclonePaintFileList();
+    aclonePaintPreview();
+    return;
+  }
+  host.dataset.job = st.jobId;
+  host.replaceChildren();
+  const panel = document.createElement('div');
+  panel.className = 'aclone-browser';
+  const hd = document.createElement('div');
+  hd.className = 'aclone-b-hd';
+  const titles = document.createElement('div');
+  const title = document.createElement('div');
+  title.className = 'aclone-b-title';
+  title.id = 'aclone-b-title';
+  title.textContent = st.url || 'Clone files';
+  const hint = document.createElement('div');
+  hint.className = 'aclone-b-hint';
+  hint.textContent = 'HTML and JavaScript are shown as text. Secret-shaped strings in the preview are masked. Download is the stored file. HTTrack cache, unfinished downloads, and its cookie jar are hidden.';
+  titles.appendChild(title);
+  titles.appendChild(hint);
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'btn';
+  close.textContent = 'Close';
+  close.addEventListener('click', acloneCloseFiles);
+  hd.appendChild(titles);
+  hd.appendChild(close);
+  panel.appendChild(hd);
+  const bar = document.createElement('div');
+  bar.className = 'aclone-b-bar';
+  ACLONE_FILE_ROOTS.forEach(function (root) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn aclone-b-root';
+    btn.id = 'aclone-b-root-' + root.id;
+    btn.textContent = root.label;
+    btn.setAttribute('aria-pressed', 'false');
+    btn.addEventListener('click', function () { acloneLoadFiles(root.id); });
+    bar.appendChild(btn);
+  });
+  const crumb = document.createElement('div');
+  crumb.className = 'aclone-b-crumb';
+  crumb.id = 'aclone-b-crumb';
+  bar.appendChild(crumb);
+  const filter = document.createElement('input');
+  filter.type = 'search';
+  filter.className = 'fi-sm aclone-b-filter';
+  filter.placeholder = 'Filter names';
+  filter.setAttribute('aria-label', 'Filter file names');
+  filter.addEventListener('input', function () {
+    if (!_acloneFiles) return;
+    _acloneFiles.filter = filter.value;
+    aclonePaintFileList();
+  });
+  bar.appendChild(filter);
+  panel.appendChild(bar);
+  const split = document.createElement('div');
+  split.className = 'aclone-b-split';
+  const list = document.createElement('div');
+  list.className = 'aclone-b-list';
+  list.id = 'aclone-b-list';
+  const preview = document.createElement('div');
+  preview.className = 'aclone-b-preview';
+  preview.id = 'aclone-b-preview';
+  split.appendChild(list);
+  split.appendChild(preview);
+  panel.appendChild(split);
+  host.appendChild(panel);
+  acloneSyncFileRoots();
+  aclonePaintCrumbs();
+  aclonePaintFileList();
+  aclonePaintPreview();
+}
+
+async function acloneLoadFiles(path) {
+  const st = _acloneFiles;
+  const ac = getActiveCamp();
+  if (!st || !ac) return;
+  const seq = (st.seq || 0) + 1;
+  st.seq = seq;
+  st.path = String(path || '');
+  st.loading = true;
+  st.error = '';
+  st.entries = [];
+  st.filter = '';
+  const filter = document.querySelector('#aclone-browser .aclone-b-filter');
+  if (filter) filter.value = '';
+  acloneEnsureFilesShell();
+  try {
+    const data = await fetchJson(apiUrl('site-clone'), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'files', op: 'list', job_id: st.jobId, campaign_id: ac.id, path: st.path,
+      }),
+    });
+    if (!_acloneFiles || _acloneFiles.seq !== seq) return;
+    if (!data || data.ok === false) {
+      const err = (data && data.error) ? String(data.error) : 'Could not list files';
+      st.error = /unknown job/i.test(err) ? 'No files stored for this job yet.' : err;
+      st.entries = [];
+    } else {
+      st.path = String(data.path || st.path || '');
+      st.entries = Array.isArray(data.entries) ? data.entries : [];
+      st.truncated = !!data.truncated;
+      st.error = '';
+    }
+  } catch (e) {
+    if (!_acloneFiles || _acloneFiles.seq !== seq) return;
+    st.error = 'Could not list files';
+    st.entries = [];
+  } finally {
+    if (_acloneFiles && _acloneFiles.seq === seq) {
+      st.loading = false;
+      acloneEnsureFilesShell();
+    }
+  }
+}
+
+async function aclonePreviewCloneFile(entry) {
+  const st = _acloneFiles;
+  const ac = getActiveCamp();
+  if (!st || !ac || !entry) return;
+  const seq = (st.previewSeq || 0) + 1;
+  st.previewSeq = seq;
+  if (entry.preview === 'image') {
+    st.preview = {
+      kind: 'image', path: entry.path, name: entry.name, size: entry.size,
+    };
+    aclonePaintFileList();
+    aclonePaintPreview();
+    return;
+  }
+  st.preview = { kind: 'loading', path: entry.path, name: entry.name, size: entry.size };
+  aclonePaintFileList();
+  aclonePaintPreview();
+  try {
+    const data = await fetchJson(apiUrl('site-clone'), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'files', op: 'preview', job_id: st.jobId, campaign_id: ac.id, path: entry.path,
+      }),
+    });
+    if (!_acloneFiles || _acloneFiles.previewSeq !== seq) return;
+    if (!data || data.ok === false) {
+      st.preview = {
+        kind: 'error', path: entry.path, name: entry.name, size: entry.size,
+        error: (data && data.error) ? String(data.error) : 'Could not preview this file',
+      };
+    } else {
+      st.preview = {
+        kind: data.kind || 'file',
+        path: data.path || entry.path,
+        name: entry.name,
+        size: data.size != null ? data.size : entry.size,
+        text: data.text || '',
+        truncated: !!data.truncated,
+      };
+    }
+  } catch (e) {
+    if (!_acloneFiles || _acloneFiles.previewSeq !== seq) return;
+    st.preview = {
+      kind: 'error', path: entry.path, name: entry.name, size: entry.size,
+      error: 'Could not preview this file',
+    };
+  }
+  aclonePaintFileList();
+  aclonePaintPreview();
+}
+
+async function acloneOpenFiles(id) {
+  const ac = getActiveCamp();
+  const job = acloneGetJobs().find(j => j.id === id);
+  if (!ac || !job) { toast('No clone job to browse', 'err'); return; }
+  acloneOpenHistory();
+  _acloneFiles = {
+    jobId: job.id, url: job.url || '', path: '', filter: '', entries: [],
+    preview: null, loading: true, error: '', seq: 0, previewSeq: 0, truncated: false,
+  };
+  acloneEnsureFilesShell();
+  const host = document.getElementById('aclone-browser');
+  if (host && host.scrollIntoView) {
+    try { host.scrollIntoView({ block: 'nearest' }); } catch (e) {}
+  }
+  await acloneLoadFiles('');
+  if (_acloneFiles && _acloneFiles.jobId === job.id && !_acloneFiles.path
+      && (_acloneFiles.entries || []).some(e => e.path === 'mirror')) {
+    await acloneLoadFiles('mirror');
+  }
+}
+
 function acloneShowFindings(id) {
   const job = acloneGetJobs().find(j => j.id === id);
   const el = document.getElementById('aclone-findings');
@@ -16909,12 +18319,15 @@ async function acloneStart(urlOverride, optionsOverride) {
   const url = acloneLooksLikeUrl(urlOverride || document.getElementById('aclone-url')?.value || '');
   if (!url) { toast('Enter a URL or domain to clone', 'err'); return; }
   const options = optionsOverride || acloneReadOptions();
+  const via = options.respectOpsec ? 'campaign-proxy' : 'direct';
+  const callTs = new Date().toISOString();
   const job = {
-    id: acloneNewId(), url, status: 'queued', created: new Date().toISOString(),
+    id: acloneNewId(), url, status: 'queued', created: callTs,
     options, findings: [], summary: {},
   };
   acloneSaveJobs(acloneGetJobs().concat([job]));
   acloneRender();
+  acloneOpenHistory();
   const body = withInfraPayload({
     action: 'start', url, options, job_id: job.id,
     campaign_id: ac.id, sketch_id: ac.sketchId || '',
@@ -16932,14 +18345,29 @@ async function acloneStart(urlOverride, optionsOverride) {
     });
     if (!data || data.ok === false) {
       aclonePatch(job.id, { status: 'failed', error: (data && data.error) || 'clone start failed' });
+      activeAppend({
+        ts: callTs, tool: 'site-clone', target: url, status: 'failed',
+        detail: (data && data.error) || 'clone start failed', via,
+        job_id: job.id, source: 'active', reason: 'site-clone',
+      });
       toast((data && data.error) || 'Clone start failed', 'err');
     } else {
-      aclonePatch(job.id, { status: data.status || 'queued', id: data.job_id || job.id });
+      const jobId = data.job_id || job.id;
+      aclonePatch(job.id, { status: data.status || 'queued', id: jobId });
+      activeAppend({
+        ts: callTs, tool: 'site-clone', target: url, status: data.status || 'queued',
+        detail: 'clone accepted', via, job_id: jobId, source: 'active', reason: 'site-clone',
+      });
       toast('Site clone queued for ' + url, 'ok');
       acloneStartPoll();
     }
   } catch (e) {
     aclonePatch(job.id, { status: 'failed', error: e.message || 'request failed' });
+    activeAppend({
+      ts: callTs, tool: 'site-clone', target: url, status: 'failed',
+      detail: e.message || 'request failed', via, job_id: job.id,
+      source: 'active', reason: 'site-clone',
+    });
     toast('Clone start failed: ' + (e.message || e), 'err');
   } finally {
     es('aclonesp');
@@ -16987,6 +18415,7 @@ async function acloneRefreshOne(job) {
       ocr: data.ocr || job.ocr || null,
       dns: data.dns || job.dns || null,
     });
+    if (Array.isArray(data.call_log)) activeMergeServerLog(job.id, data.call_log);
   } catch {}
   return acloneGetJobs().find(j => j.id === job.id) || job;
 }
@@ -17002,6 +18431,7 @@ function acloneStartPoll() {
 }
 
 async function acloneCancel(id) {
+  const job = acloneGetJobs().find(j => j.id === id);
   try {
     await fetchJson(apiUrl('site-clone'), {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -17009,6 +18439,11 @@ async function acloneCancel(id) {
     });
   } catch {}
   aclonePatch(id, { status: 'cancelled', error: 'cancelled' });
+  activeAppend({
+    tool: 'site-clone', target: (job && job.url) || '', status: 'cancelled',
+    detail: 'operator cancelled', via: 'active', job_id: id,
+    source: 'active', reason: 'site-clone',
+  });
   acloneRender();
 }
 
@@ -17019,6 +18454,298 @@ function acloneRetry(id) {
   if (inp) inp.value = job.url;
   if (job.options) acloneWriteOptions(job.options);
   acloneStart(job.url, job.options);
+}
+
+/* ── EyeWitness (Active tab) ─────────────────────────────────────────
+   List and preview stay on the site-clone browser. This scan is a separate
+   job: EyeWitness writes Requests.csv plus screenshots, and workflow 36
+   ingests them as Website nodes. */
+const AEW_MAX_URLS = 80;
+let _aewTimer = null;
+let _aewBusy = false;
+
+function aewKey() { return 's.eyewitness' + campSuffix(); }
+
+function aewGetJobs() {
+  try {
+    const v = JSON.parse(localStorage.getItem(aewKey()) || '[]');
+    return Array.isArray(v) ? v : [];
+  } catch (e) { return []; }
+}
+
+function aewSaveJobs(jobs) {
+  const list = (jobs || []).slice(-30);
+  try { localStorage.setItem(aewKey(), JSON.stringify(list)); } catch (e) {}
+  return list;
+}
+
+function aewCleanUrl(s) {
+  const n = acloneLooksLikeUrl(s);
+  if (!n) return '';
+  try {
+    const u = new URL(n);
+    if (u.username || u.password) return '';
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+  } catch (e) { return ''; }
+  return n;
+}
+
+function aewUrlsFromText(text) {
+  const out = [];
+  String(text || '').split(/[\s,;]+/).forEach(part => {
+    const n = aewCleanUrl(part);
+    if (n && out.indexOf(n) === -1) out.push(n);
+  });
+  return out;
+}
+
+function aewRememberDraft() {
+  const box = document.getElementById('aew-urls');
+  if (!box) return;
+  try { localStorage.setItem(aewKey() + '.draft', box.value); } catch (e) {}
+}
+
+function aewLoad() {
+  const box = document.getElementById('aew-urls');
+  if (box && document.activeElement !== box) {
+    let draft = '';
+    try { draft = localStorage.getItem(aewKey() + '.draft') || ''; } catch (e) {}
+    box.value = draft;
+  }
+  aewRender();
+  if (aewGetJobs().some(j => j.status === 'queued' || j.status === 'running')) aewStartPoll();
+}
+
+function aewReadOptions() {
+  const timeout = Math.min(60, Math.max(5, parseInt(document.getElementById('aew-timeout') && document.getElementById('aew-timeout').value, 10) || 20));
+  const threads = Math.min(4, Math.max(1, parseInt(document.getElementById('aew-threads') && document.getElementById('aew-threads').value, 10) || 2));
+  return {
+    timeout: timeout,
+    threads: threads,
+    respect_opsec: !!(document.getElementById('aew-opsec') && document.getElementById('aew-opsec').checked),
+  };
+}
+
+function aewPatch(id, fields) {
+  const jobs = aewGetJobs();
+  const i = jobs.findIndex(j => j.id === id);
+  if (i < 0) return;
+  Object.assign(jobs[i], fields);
+  aewSaveJobs(jobs);
+}
+
+function aewRender() {
+  const el = document.getElementById('aew-jobs');
+  if (!el) return;
+  const jobs = aewGetJobs().slice().reverse();
+  if (!jobs.length) { el.innerHTML = ''; return; }
+  el.innerHTML = jobs.map(j => {
+    const st = ['queued', 'running', 'done', 'failed', 'cancelled'].indexOf(j.status) >= 0 ? j.status : 'failed';
+    const n = Number(j.url_count || (j.urls && j.urls.length) || 0);
+    const shots = Number(j.screenshots || 0);
+    const err = j.error ? '<div class="aclone-job-err">' + esc(j.error) + '</div>' : '';
+    const warn = (j.warnings || []).slice(0, 3).map(w => '<div class="aclone-job-err">' + esc(w) + '</div>').join('');
+    const actions = [];
+    if (st === 'queued' || st === 'running') {
+      actions.push('<button class="btn" type="button" onclick="aewCancel(\'' + esc(j.id) + '\')">Cancel</button>');
+    }
+    if (st === 'done') {
+      actions.push('<button class="btn" type="button" onclick="sw(\'web\')">Open Web</button>');
+    }
+    const ingested = j.ingested && j.ingested.ok
+      ? ' · ' + Number(j.ingested.nodes || 0) + ' websites on the sketch'
+      : '';
+    return '<div class="aclone-job">'
+      + '<div class="aclone-job-hd"><span class="aclone-st aclone-st-' + esc(st) + '">' + esc(st) + '</span>'
+      + '<span>' + esc(n + ' URL' + (n === 1 ? '' : 's')) + '</span>'
+      + '<span style="color:var(--dim);font-family:var(--mono);font-size:10px;">' + esc(String(shots)) + ' screenshots' + esc(ingested) + '</span>'
+      + '<span style="margin-left:auto;display:flex;gap:6px;">' + actions.join('') + '</span></div>'
+      + err + warn
+      + '</div>';
+  }).join('');
+}
+
+function aewSendMany(urls, source) {
+  const ac = getActiveCamp();
+  if (!ac) { toast('Create a campaign first', 'err'); return; }
+  const list = [];
+  (urls || []).forEach(u => {
+    const n = aewCleanUrl(u);
+    if (n && list.indexOf(n) === -1) list.push(n);
+  });
+  if (!list.length) { toast('That does not look like a URL or domain', 'err'); return; }
+  const shown = list.slice(0, AEW_MAX_URLS);
+  const box = document.getElementById('aew-urls');
+  if (box) box.value = shown.join('\n');
+  aewRememberDraft();
+  sw('active');
+  if (box) { try { box.scrollIntoView({ block: 'nearest' }); } catch (e) {} }
+  const where = source ? ' (' + source + ')' : '';
+  const extra = list.length > AEW_MAX_URLS ? ' The first ' + AEW_MAX_URLS + ' are listed.' : '';
+  toast('Ready to screenshot in Active — ' + shown.length + ' URL' + (shown.length === 1 ? '' : 's')
+    + '. Review the list and start' + where + '.' + extra, 'ok');
+}
+
+function aewSendFromDomainRecon() {
+  const domain = (typeof _drActiveDomain === 'function' && _drActiveDomain())
+    || (document.getElementById('dr-domain-badge') && document.getElementById('dr-domain-badge').textContent.trim())
+    || (typeof _companyDomain === 'function' && _companyDomain())
+    || '';
+  if (!domain) { toast('No domain to screenshot — run Domain Recon or set Objectives first', 'err'); return; }
+  aewSendMany([domain], 'Domain Recon');
+}
+
+function aewSendFromOrgCard(btn) {
+  const card = btn && btn.closest && btn.closest('[data-obj-org]');
+  const urls = ((card && card.querySelector('.oo-urls') && card.querySelector('.oo-urls').value) || '') + ' '
+    + ((card && card.querySelector('.oo-domains') && card.querySelector('.oo-domains').value) || '');
+  aewSendMany(urls.split(/[\s,;]+/), 'Objectives');
+}
+
+function aewSendSelectedAssets() {
+  const cbs = [...document.querySelectorAll('#pnl-targets .trow-cb:checked')];
+  if (!cbs.length) {
+    toast('Select a website, domain, or a host with a web service', 'err');
+    return;
+  }
+  const urls = [];
+  let sawAsset = false;
+  cbs.forEach(cb => {
+    const rec = acloneRecordFromCheckbox(cb);
+    if (rec) sawAsset = true;
+    acloneUrlsFromAsset(rec).forEach(u => { if (urls.indexOf(u) === -1) urls.push(u); });
+    if (!rec) {
+      const n = acloneLooksLikeUrl(cb.dataset.label || '');
+      if (n && urls.indexOf(n) === -1) urls.push(n);
+    }
+  });
+  if (!urls.length) {
+    toast(sawAsset
+      ? 'Selected hosts have no web service to screenshot'
+      : 'Select a website, domain, or a host with a web service', 'err');
+    return;
+  }
+  aewSendMany(urls, 'Targets');
+}
+
+function aewNewId() {
+  return 'ew-' + Date.now().toString(16) + '-' + Math.random().toString(16).slice(2, 10);
+}
+
+async function aewStart() {
+  const ac = getActiveCamp();
+  if (!ac) { toast('Create a campaign first', 'err'); return; }
+  if (!ac.sketchId) { toast('Wait for sketch provisioning to finish, then retry', 'err'); return; }
+  const all = aewUrlsFromText(document.getElementById('aew-urls') && document.getElementById('aew-urls').value);
+  if (!all.length) { toast('Enter at least one URL or domain', 'err'); return; }
+  const urls = all.slice(0, AEW_MAX_URLS);
+  if (all.length > AEW_MAX_URLS) toast('Only the first ' + AEW_MAX_URLS + ' URLs are scanned', 'inf');
+  const options = aewReadOptions();
+  const via = options.respect_opsec ? 'campaign-proxy' : 'direct';
+  const callTs = new Date().toISOString();
+  const job = {
+    id: aewNewId(), urls: urls, url_count: urls.length, status: 'queued',
+    created: callTs, options: options, screenshots: 0, error: '', warnings: [],
+  };
+  aewSaveJobs(aewGetJobs().concat([job]));
+  aewRender();
+  const body = withInfraPayload({
+    action: 'start', urls: urls, options: options, job_id: job.id,
+    campaign_id: ac.id, sketch_id: ac.sketchId || '',
+  });
+  if (!options.respect_opsec) {
+    delete body.opsec; delete body.proxy;
+  }
+  const btn = document.getElementById('aew-start');
+  if (btn) btn.disabled = true;
+  try {
+    const data = await fetchJson(apiUrl('eyewitness'), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!data || data.ok === false) {
+      const err = (data && data.error) || 'EyeWitness start failed';
+      aewPatch(job.id, { status: 'failed', error: err });
+      activeAppend({
+        ts: callTs, tool: 'eyewitness', target: urls[0] || '', status: 'failed',
+        detail: err, via: via, job_id: job.id, source: 'active', reason: 'eyewitness',
+      });
+      toast(err, 'err');
+    } else {
+      aewPatch(job.id, { status: data.status || 'queued', url_count: data.url_count || urls.length });
+      activeAppend({
+        ts: callTs, tool: 'eyewitness', target: urls[0] || '', status: data.status || 'queued',
+        detail: (data.url_count || urls.length) + ' URLs accepted', via: via,
+        job_id: job.id, source: 'active', reason: 'eyewitness',
+      });
+      toast('EyeWitness queued for ' + (data.url_count || urls.length) + ' URL' + ((data.url_count || urls.length) === 1 ? '' : 's'), 'ok');
+      aewStartPoll();
+    }
+  } catch (e) {
+    const err = e.message || 'request failed';
+    aewPatch(job.id, { status: 'failed', error: err });
+    activeAppend({
+      ts: callTs, tool: 'eyewitness', target: urls[0] || '', status: 'failed',
+      detail: err, via: via, job_id: job.id, source: 'active', reason: 'eyewitness',
+    });
+    toast('EyeWitness start failed: ' + err, 'err');
+  } finally {
+    if (btn) btn.disabled = false;
+    aewRender();
+  }
+}
+
+async function aewRefreshOne(job) {
+  const ac = getActiveCamp();
+  if (!ac || _aewBusy) return job;
+  _aewBusy = true;
+  try {
+    const data = await fetchJson(apiUrl('eyewitness'), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(withInfraPayload({
+        action: 'status', job_id: job.id, campaign_id: ac.id, sketch_id: ac.sketchId || '',
+      })),
+    });
+    if (!data || data.ok === false) return job;
+    aewPatch(job.id, {
+      status: data.status || job.status,
+      error: data.error || '',
+      url_count: data.url_count || job.url_count,
+      screenshots: data.screenshots || 0,
+      warnings: data.warnings || [],
+      ingested: data.ingested || job.ingested || null,
+      progress: data.progress || {},
+    });
+  } catch (e) {}
+  finally { _aewBusy = false; }
+  return aewGetJobs().find(j => j.id === job.id) || job;
+}
+
+function aewStartPoll() {
+  if (_aewTimer) return;
+  _aewTimer = setInterval(async () => {
+    const running = aewGetJobs().filter(j => j.status === 'queued' || j.status === 'running');
+    if (!running.length) { clearInterval(_aewTimer); _aewTimer = null; aewRender(); return; }
+    for (const j of running) await aewRefreshOne(j);
+    aewRender();
+  }, 3000);
+}
+
+async function aewCancel(id) {
+  const job = aewGetJobs().find(j => j.id === id);
+  try {
+    await fetchJson(apiUrl('eyewitness'), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'cancel', job_id: id }),
+    });
+  } catch (e) {}
+  aewPatch(id, { status: 'cancelled', error: 'cancelled' });
+  activeAppend({
+    tool: 'eyewitness', target: (job && job.urls && job.urls[0]) || '', status: 'cancelled',
+    detail: 'operator cancelled', via: 'active', job_id: id,
+    source: 'active', reason: 'eyewitness',
+  });
+  aewRender();
 }
 
 
@@ -17120,6 +18847,28 @@ function saveAnalyses(a) {
     return false;
   }
 }
+
+/* renderAnalysisList replaces #analysis-list on every mark, reveal, and scope
+   refresh. A fold kept only on the element would snap open again the moment
+   the operator marked a row. The set is the session's memory of which runs
+   are closed; a run that is not in it paints open. */
+const _anFoldClosed = new Set();
+
+function _anFoldToggleHandler(e) {
+  const btn = e.target.closest && e.target.closest('[data-an-fold]');
+  if (!btn) return;
+  const id = btn.dataset.anFold || '';
+  if (!id) return;
+  const card = btn.closest('.an-card');
+  if (!card) return;
+  const collapsed = !_anFoldClosed.has(id);
+  if (collapsed) _anFoldClosed.add(id); else _anFoldClosed.delete(id);
+  card.classList.toggle('is-collapsed', collapsed);
+  btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  const body = card.querySelector('.an-body');
+  if (body) body.hidden = collapsed;
+}
+document.addEventListener('click', _anFoldToggleHandler);
 
 function renderAnalysisList() {
   const ac   = getActiveCamp();
@@ -17618,13 +19367,19 @@ function renderAnalysisCard(a) {
   const _exNote = _exHidden
     ? ` &nbsp;·&nbsp; <span style="color:var(--dim);">${_exHidden} hidden (${_exBits})</span>`
     : '';
+  const _folded = _anFoldClosed.has(String(a.id));
 
-  return `<div class="an-card" id="ancard-${esc(a.id)}">
+  return `<div class="an-card${_folded ? ' is-collapsed' : ''}" id="ancard-${esc(a.id)}">
     <div class="an-hdr">
-      <div>
-        <div class="an-title">${esc(a.campaignName || a.campaignId || '—')} — Attack Path Analysis</div>
-        <div class="an-meta">${esc(ts)} &nbsp;·&nbsp; ${a.individualsCount || 0} individuals evaluated${a.scopeLabel ? ` &nbsp;·&nbsp; ${esc(a.scopeLabel)}` : ''}${_exNote}</div>
-      </div>
+      <button type="button" class="an-fold" data-an-fold="${esc(a.id)}"
+              aria-expanded="${_folded ? 'false' : 'true'}" aria-controls="ancard-body-${esc(a.id)}"
+              title="Collapse or expand this analysis">
+        <span class="an-fold-chev" aria-hidden="true"></span>
+        <span class="an-hdr-main">
+          <span class="an-title">${esc(a.campaignName || a.campaignId || '—')} — Attack Path Analysis</span>
+          <span class="an-meta">${esc(ts)} &nbsp;·&nbsp; ${a.individualsCount || 0} individuals evaluated${a.scopeLabel ? ` &nbsp;·&nbsp; ${esc(a.scopeLabel)}` : ''}${_exNote}</span>
+        </span>
+      </button>
       <div class="an-hdr-ctl">
         <div class="an-export" role="group" aria-label="Export attack path analysis">
           <span class="an-export-lbl">Export</span>
@@ -17635,6 +19390,7 @@ function renderAnalysisCard(a) {
         </div>
       </div>
     </div>
+    <div class="an-body" id="ancard-body-${esc(a.id)}"${_folded ? ' hidden' : ''}>
     ${a.objectiveAlignment ? `<div class="sh" style="margin-bottom:6px;">Access assessment</div><div class="an-summary" style="border-left:2px solid var(--data);">${esc(a.objectiveAlignment)}</div>` : ''}
     ${a.summary ? `<div class="an-summary">${esc(a.summary)}</div>` : ''}
     ${targets.length ? `<div class="sh" style="margin-bottom:8px;">High-Value Targets</div><div class="tgt-list">${tRows}</div>` : ''}
@@ -17642,6 +19398,7 @@ function renderAnalysisCard(a) {
     ${expRow ? `<div class="sh" style="margin-bottom:8px;">Credential &amp; Breach Exposure</div><div class="tgt-list">${expRow}</div>` : ''}
     ${surfRows ? `<div class="sh" style="margin-bottom:8px;">External Attack Surface &#8212; Domain Recon assets &amp; managers</div><div class="tgt-list">${surfRows}</div>` : ''}
     ${scenarios.length ? `<div class="sh" style="margin-bottom:8px;">Access avenues</div>${sBlks}` : ''}
+    </div>
   </div>`;
 }
 
@@ -18314,6 +20071,13 @@ function _drRowsTrimmed(data, key) {
 
 /* ── report builders ─────────────────────────────────────────────── */
 
+function _drWebsiteTitle(data) {
+  const title = (data && data.website_title) || '';
+  if (title) return String(title);
+  const listed = ((data && data.direct_calls) || []).some(c => c && c.reason === 'website-title');
+  return listed ? 'Title fetch sent to Active' : '';
+}
+
 function buildDomainReconReport(data) {
   data = data || {};
   const domain = data.domain || '—';
@@ -18323,7 +20087,7 @@ function buildDomainReconReport(data) {
   // Overview
   const ovRows = [
     ['Domain',       domain],
-    ['Website',      data.website_title],
+    ['Website',      _drWebsiteTitle(data)],
     ['Registrar',    data.registrar],
     ['Registered',   data.registered],
     ['Expires',      data.expires],
@@ -21275,6 +23039,8 @@ async function runDomainRecon(domainOverride, sources) {
     if ((record.bucket_findings    || []).length) parts.push(`${record.bucket_findings.length} flagged file${record.bucket_findings.length!==1?'s':''}`);
     const _gie = record.graph_import?.ownership_edges || 0;
     if (_gie) parts.push(`${_gie} asset link${_gie!==1?'s':''}`);
+    const _directN = activeEnqueueDirect(record.direct_calls, 'domain-recon');
+    if (_directN) parts.push(`${_directN} direct call${_directN!==1?'s':''} sent to Active`);
     const ran = (data.sources_run || sources).join('/');
     toast(`Domain recon (${ran}) — ${domain}${parts.length ? ': ' + parts.join(', ') : ''}`, 'ok');
     // Surface a throttled S3 probe explicitly: otherwise "0 open buckets" reads as
@@ -22269,7 +24035,7 @@ function renderDomainRecon(data) {
   // ── Overview card ─────────────────────────────────────────────────────────
   const overviewRows = [
     ['Domain',     domain],
-    ['Website',    data.website_title       || ''],
+    ['Website',    _drWebsiteTitle(data)],
     ['Registrar',  data.registrar           || ''],
     ['Registered', data.registered         || ''],
     ['Expires',    data.expires             || ''],

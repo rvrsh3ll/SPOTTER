@@ -168,7 +168,7 @@ what it already did. It will:
    mints an API token and stores it encrypted in `secrets/machine.sops.env`.
 7. Create a fallback sketch.
 8. Recreate the three containers that bake those values in.
-9. Register the Flowsint custom node types and deploy every workflow in n8n-workflows/ (currently 32, including Site Clone).
+9. Register the Flowsint custom node types and deploy every workflow in n8n-workflows/ (currently 36, including Site Clone and Active EyeWitness).
 10. **Ask you for an Open WebUI admin email and password**, then install the
     SPOTTER tools into it.
 
@@ -223,7 +223,15 @@ ignored by this n8n version and do not create or change the owner. Bootstrap
 does not provision the owner for you today.
 
 The dashboard's **Prompt tab has no login of its own.** Its "API key" is a token
-that LLM CONFIG → Connect mints from the Open WebUI account.
+that LLM CONFIG → Connect mints from the Open WebUI account. Once you are signed
+in to the SPOTTER portal, that token and the Prompt-tab transcript are sealed in
+`deployment/auth-data/auth.db` and come back in any browser. The wrapping key is
+`SPOTTER_OPERATOR_STATE_KEY` in `secrets/machine.sops.env`. If it is missing or
+shorter than 32 characters, auth refuses to store either value: the token stays
+in this tab only (`sessionStorage`) and the transcript stays in page memory.
+A transcript belongs to the operator who wrote it and to one campaign. Sharing
+a campaign does not share it. **Clear** on the Prompt tab deletes that
+campaign's server copy.
 
 `OWUI_ADMIN_EMAIL` (in `.env`) and `OWUI_ADMIN_PASSWORD` (in
 `secrets/machine.sops.env`) are a **record** of the Open WebUI account, not
@@ -415,6 +423,8 @@ homepage title.
 | **`spotter-ui` will not start** | Check `docker logs spotter-ui` — nginx.conf is templated by envsubst, so a bad `SPOTTER_DASHBOARD_HOST`/`SPOTTER_CADDY_PORT` value will fail the template render. |
 | **Browser warns about an untrusted certificate on :5443** | Expected on first use of each hostname — Caddy's internal CA is self-signed. Trust it once: `docker exec spotter-caddy cat /data/caddy/pki/authorities/local/root.crt`. |
 | **A code node dies with `ModuleNotFoundError`** on a module that is clearly allowlisted | The runner is mounting a different `n8n-task-runners.json` than you are reading. Check `SPOTTER_RUNNERS_CONFIG` is an absolute path. |
+| **Site Clone Files shows `unknown action`, or a file download returns 404** | The folder browser needs workflow 32, the clone API image (the routes live in `app.py`), and the dashboard nginx `/clone-files/` proxy. `sudo ./scripts/deploy_workflow.sh n8n-workflows/32-site-clone.json`, then `sudo ./spotter compose up -d --build site-clone-api` and `sudo ./spotter compose up -d --force-recreate spotter-ui`. Hard-refresh the dashboard. |
+| **EyeWitness in Active shows `unknown action`, or the scan never starts** | The button needs workflow 36, the EyeWitness image, and the task-runner mount of `data/eyewitness`. `sudo ./spotter compose up -d --build eyewitness-api`, then `sudo ./spotter compose up -d --force-recreate task-runners` and `sudo ./scripts/deploy_workflow.sh n8n-workflows/36-eyewitness.json`. Hard-refresh the dashboard. |
 | **Site Clone job card: `proxy … has invalid value or is not numeric`** | An older clone image wrote a compose service name (for example `ssh-tunnel-api`) into proxychains-ng's `[ProxyList]`. Rebuild `site-clone-api` so the endpoint is resolved to an IP before the conf is written: `sudo ./spotter compose up -d --build site-clone-api site-clone-deobf`. |
 | **Site Clone job card: `HTTrack fetched no files`**, or **`User-agent length too long`** | HTTrack 3.49.x rejects a User-Agent longer than ~120 characters and exits immediately with no `mirror/` files. The job card now shows the `httrack.log` tail (at the job root, not only `mirror/hts-log.txt`). Rebuild `site-clone-api` so an over-long OPSEC UA is replaced with a short browser UA and a warning `OPSEC User-Agent truncated for HTTrack (N→M chars)` is recorded. `sudo ./spotter compose up -d --build site-clone-api site-clone-deobf`. |
 | **Site Clone job card: webcrack was not run because a network-less namespace is unavailable**, or it names `site-clone-deobf` | Under OPSEC, webcrack runs in the `site-clone-deobf` worker (`network_mode: none`). Start it with `sudo ./spotter compose up -d --build site-clone-deobf`. Deobfuscation is skipped until it is up; the rest of the clone still finishes. `sudo ./spotter doctor` flags a missing worker. |
@@ -443,6 +453,13 @@ Two practical points:
   for the engagement graph, which sits in Neo4j in the clear unless the host itself has
   full-disk encryption. Check with `lsblk -o NAME,TYPE,FSTYPE | grep crypt` — if that
   prints nothing, there is no FDE, and a copy of the disk is a copy of the client data.
+- **The Prompt-tab token and transcripts are sealed inside `auth.db`.** Portal
+  passwords there are scrypt hashes. The Open WebUI token and each campaign
+  transcript are HMAC-SHA256 encrypt-then-MAC under `SPOTTER_OPERATOR_STATE_KEY`,
+  which is a machine secret and is not stored in the database. A copy of
+  `auth.db` without that key does not open them. Regenerating the key makes
+  those rows unreadable and does not lock login or the graph. The graph itself
+  stays cleartext unless the host has full-disk encryption.
 - **The age key is the one thing that must not travel with the repo.** It lives at
   `$HOME/.config/sops/age/keys.txt` (0600) by default for the account running setup. Back it up separately from any
   archive that contains the encrypted tiers; a backup holding both protects nothing.

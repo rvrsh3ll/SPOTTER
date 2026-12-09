@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""
+# Same sh re-exec as ingest_eyewitness.py: a shell must not parse this file.
+"exec" "python3" "$0" "$@"
+from __future__ import annotations
+
+__doc__ = """
 ingest_gowitness.py — Host-side ingest for gowitness output that is too large
 to upload through the browser.
 
@@ -14,8 +18,6 @@ analyst-context stamp as an Ingest-tab upload.
 Re-running is safe: Flowsint MERGEs on the URL, so a repeat updates in place.
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import os
@@ -28,6 +30,7 @@ sys.path.insert(0, SCRIPTS_DIR)
 from ingest_eyewitness import (          # noqa: E402
     DEFAULT_SCREENSHOTS_DIR,
     _dir_bytes,
+    refuse_domain_argv,
 )
 from ingest_sharphound_large import (    # noqa: E402
     DEFAULT_ENV_FILE,
@@ -83,6 +86,7 @@ def _collect_inputs(paths: List[str]) -> List[str]:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    argv = refuse_domain_argv(argv, "ingest_gowitness.py")
     ap = argparse.ArgumentParser(
         description="Ingest gowitness output directly into a campaign's sketch.",
         formatter_class=argparse.RawDescriptionHelpFormatter,

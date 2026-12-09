@@ -295,6 +295,10 @@ if env_has_key EMBEDDING_API_KEY; then
     fill EMBEDDING_API_KEY "$(env_value VLLM_API_KEY)" "matched to VLLM_API_KEY"
 fi
 fill TUNNEL_API_TOKEN    "$(gen_hex)"
+# Wraps each operator's Open WebUI token and Prompt-tab transcript in the auth
+# database. Losing it makes those rows unreadable; it does not lock anyone out
+# of the graph. A new value is safe on an install that has never stored either.
+fill SPOTTER_OPERATOR_STATE_KEY "$(gen_hex)"
 echo ""
 
 # ── 4. directories the stack bind-mounts ─────────────────────────────────────

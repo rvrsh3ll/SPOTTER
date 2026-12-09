@@ -9,6 +9,7 @@ import io
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import zipfile
@@ -168,6 +169,14 @@ def main():
     loose = line.encode()
     check(ur.detect_format(loose, "gowitness.jsonl") == "gowitness",
           "a loose gowitness jsonl is not generic JSON")
+
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ingest_gowitness.py")
+    proc = subprocess.run(["sh", script, "rustecdrone.ru"], capture_output=True, text=True)
+    blob = (proc.stdout or "") + (proc.stderr or "")
+    noisy = "command not found" in blob or "No such file" in blob
+    check(proc.returncode != 0 and "does not scan a domain" in blob and not noisy,
+          "sh ingest_gowitness.py <domain> refuses the domain instead of parsing the file as shell"
+          + ("" if not noisy and "does not scan a domain" in blob else " :: " + blob[:400].replace("\n", " | ")))
 
     print(f"\ndone, failures={failures}")
     return 1 if failures else 0

@@ -10,6 +10,8 @@ Routes
   POST /auth/logout   revokes the current session and clears the cookie
   GET  /auth/verify   nginx auth_request target: 200 + X-Spotter-User, or 401
   GET  /auth/me       {username, is_admin} for the UI header badge
+  GET  /auth/operator-state   this operator's Open WebUI token and one campaign transcript
+  PUT  /auth/operator-state   replace the token, the transcript, or both
   GET  /auth/users    {users: [...]} usernames, for the campaign share picker
   GET  /auth/setup    {setup_required} — true only before the first administrator
   POST /auth/setup    one-time administrator creation; optional vendor keys
@@ -24,6 +26,10 @@ spotter_auth_db.py so the two can never disagree.
 Vendor API keys are not stored here. This process forwards them to the host
 broker on SPOTTER_SECRET_BROKER_SOCK and never logs the values. The age key is
 not available in this container.
+
+The operator's own Open WebUI token and Prompt-tab transcripts are stored here,
+sealed under SPOTTER_OPERATOR_STATE_KEY. They are not vendor keys and they are
+not written to the broker. Request bodies for that route are not logged.
 """
 
 from __future__ import annotations
@@ -44,6 +50,7 @@ app = Flask(__name__)
 COOKIE_NAME = "spotter_session"
 _MAX_BODY_BYTES = 8192
 _ADMIN_BODY_BYTES = 32768
+_STATE_BODY_BYTES = 2_000_000
 _MAX_SECRET_LEN = 512
 
 # Must stay identical to scripts/spotter_env.py VENDORS. smoke_auth_admin.py
@@ -127,6 +134,13 @@ def _current_user() -> Optional[str]:
 
 def _unauthorized(message: str = "unauthenticated") -> Any:
     return jsonify({"ok": False, "error": message}), 401
+
+
+def _no_store(resp: Any) -> Any:
+    """The token and the transcript must not sit in a shared cache."""
+    resp.headers["Cache-Control"] = "no-store"
+    resp.headers["Pragma"] = "no-cache"
+    return resp
 
 
 def _json_body(limit: int = _MAX_BODY_BYTES) -> dict:
@@ -285,6 +299,85 @@ def me() -> Any:
     if row is None:
         return _unauthorized()
     return jsonify({"ok": True, "username": user, "is_admin": bool(row["is_admin"])})
+
+
+@app.route("/auth/operator-state", methods=["GET", "PUT"])
+def operator_state() -> Any:
+    """Per-operator LLM token and Prompt-tab transcript.
+
+    The username always comes from the session cookie. A username in the body
+    is ignored, so one operator cannot read or replace another's rows. The
+    transcript is also keyed by campaign id and is not part of campaign share.
+    """
+    user = _current_user()
+    if not user:
+        return _unauthorized()
+    if request.method == "GET":
+        return _operator_state_get(user)
+    return _operator_state_put(user)
+
+
+def _operator_state_get(user: str) -> Any:
+    configured = db.state_configured()
+    body: dict = {"ok": True, "configured": configured, "llm_key": "", "transcript": None}
+    if not configured:
+        return _no_store(jsonify(body))
+    cid = (request.args.get("campaign_id") or "").strip()
+    if cid:
+        try:
+            db.campaign_state_id(cid)
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)[:200], "configured": True}), 400
+    conn = _conn()
+    errors = []
+    try:
+        body["llm_key"] = db.get_llm_key(conn, user)
+    except db.StateCorrupt:
+        errors.append("stored API key cannot be opened")
+        body["llm_key"] = ""
+    if cid:
+        try:
+            body["transcript"] = db.get_transcript(conn, user, cid)
+        except db.StateCorrupt:
+            errors.append("stored transcript cannot be opened")
+            body["transcript"] = None
+    if errors:
+        body["ok"] = False
+        body["error"] = "; ".join(errors)
+        return _no_store(jsonify(body)), 409
+    return _no_store(jsonify(body))
+
+
+def _operator_state_put(user: str) -> Any:
+    if not db.state_configured():
+        return jsonify({
+            "ok": False,
+            "configured": False,
+            "error": "operator state is not configured",
+        }), 503
+    if _body_too_large(_STATE_BODY_BYTES):
+        return jsonify({"ok": False, "error": "transcript is too large"}), 413
+    body = _json_body(_STATE_BODY_BYTES)
+    conn = _conn()
+    try:
+        if "llm_key" in body:
+            value = body.get("llm_key")
+            if value is None:
+                value = ""
+            if not isinstance(value, str):
+                raise ValueError("llm_key must be a string")
+            db.set_llm_key(conn, user, value)
+        if "transcript" in body:
+            db.set_transcript(conn, user, body.get("campaign_id"), body.get("transcript"))
+    except db.StateTooLarge as exc:
+        return jsonify({"ok": False, "error": str(exc)[:200]}), 413
+    except db.StateKeyMissing:
+        return jsonify({
+            "ok": False, "configured": False, "error": "operator state is not configured",
+        }), 503
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)[:200]}), 400
+    return _no_store(jsonify({"ok": True, "configured": True}))
 
 
 @app.get("/auth/users")

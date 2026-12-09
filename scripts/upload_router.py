@@ -637,6 +637,38 @@ def _parse_eyewitness(
     return nodes, edges, list(result.errors), result.summary()
 
 
+def parse_eyewitness_directory(
+    root: str,
+    sketch_id: Optional[str] = None,
+    screenshots_dir: Optional[str] = None,
+    context: str = "",
+) -> Dict[str, Any]:
+    """Parse an EyeWitness output directory from an Active-tab scan.
+
+    Same Website nodes as a zip upload. `context` is stamped as ingest_context
+    when the node does not already carry one. The caller imports the batch.
+    """
+    from eyewitness_parser import parse_directory
+
+    result = parse_directory(
+        root, sketch_id=sketch_id,
+        screenshots_dir=screenshots_dir or SCREENSHOTS_DIR,
+    )
+    nodes, edges = result.to_flowsint_batch()
+    note = " ".join(str(context or "").split())[:2000]
+    if note:
+        for node in nodes:
+            data = node.get("data")
+            if isinstance(data, dict):
+                data.setdefault("ingest_context", note)
+    return {
+        "nodes": nodes,
+        "edges": edges,
+        "errors": list(result.errors),
+        "report": result.summary(),
+    }
+
+
 def _parse_gowitness(
     data: bytes,
     filename: str = "",

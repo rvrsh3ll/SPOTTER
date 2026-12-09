@@ -158,6 +158,24 @@ setTimeout(() => {
   ok(/DOE, JOHN/.test(d.getElementById('ddm-body').textContent || ''), 'host modal renders its session user');
   w.closeDeviceDossier();
 
+  section('pinned controls');
+  const pin = d.getElementById('tgt-pin');
+  const css = fs.readFileSync(INDEX, 'utf8');
+  ok(!!pin && pin.contains(d.getElementById('tgt-search')), 'the search box sits in the pinned header');
+  ok(!!pin && pin.contains(d.getElementById('targets-exp-btn')), 'the export menu sits in the pinned header');
+  ok(!!pin && pin.contains(d.getElementById('act-btn')), 'the Action menu sits in the pinned header');
+  ok(!!pin && !d.getElementById('tres').contains(d.getElementById('act-btn')),
+     'the Action menu is outside the scrolling roster');
+  ok(/#pnl-targets \.tgt-pin\s*\{[^}]*position:\s*sticky/.test(css),
+     'the Targets header is position sticky');
+  w.setTargetsView('individuals');
+  ok(pin.contains(d.getElementById('act-btn')) && /Enrich with Flare/.test((d.getElementById('act-menu') || {}).textContent || ''),
+     'the People Action menu stays in the pin');
+  ok(pin.contains(d.getElementById('path-between-btn')), 'Path between stays in the pin');
+  w.setTargetsView('assets');
+  ok(pin.contains(d.getElementById('act-btn')) && /EyeWitness in Active/.test((d.getElementById('act-menu') || {}).textContent || ''),
+     'the Assets Action menu stays in the pin');
+
   console.log(`\n${failures ? 'FAIL' : 'PASS'} — ${checks - failures}/${checks} checks passed`);
   process.exit(failures ? 1 : 0);
 }, 200);

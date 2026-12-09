@@ -243,6 +243,65 @@ ok(findingsSrc && findingsSrc.innerHTML.indexOf('<script>alert(1)</script>') ===
    && findingsSrc.innerHTML.indexOf('&lt;script&gt;') !== -1,
    'finding values are escaped and not executed', findingsSrc && findingsSrc.innerHTML);
 
+section('HTTrack boilerplate is hidden');
+// Do not setupCampaign() or sw('active') here. Both re-render the Active
+// panel and remove the View source button the next section still clicks.
+w.acloneSaveJobs([{
+  id: 'sc-ht', url: 'https://example.com', status: 'done',
+  finding_count: 5,
+  summary: { meta: 2, html_comment: 2, email: 1 },
+  findings: [
+    { category: 'meta', severity: 'low', source_path: 'index.html',
+      value: 'description=HTTrack is an easy-to-use website mirror utility. It allows you to download a World Wide website',
+      evidence: 'HTTrack is an easy-to-use website mirror utility' },
+    { category: 'meta', severity: 'low', source_path: 'example.com/index.html',
+      value: 'generator=WordPress 6.4.2', evidence: 'WordPress 6.4.2' },
+    { category: 'html_comment', severity: 'info', source_path: 'example.com/index.html',
+      value: 'Added by HTTrack', evidence: 'Added by HTTrack' },
+    { category: 'html_comment', severity: 'info', source_path: 'example.com/index.html',
+      value: "Mirrored from example.com/ by HTTrack Website Copier/3.x [XR&CO'2014], Mon, 16 Nov 2026 21:54:22 GMT",
+      evidence: 'Mirrored from example.com/ by HTTrack Website Copier/3.x' },
+    { category: 'email', severity: 'medium', source_path: 'example.com/index.html',
+      value: 'info@example.com', evidence: 'info@example.com' },
+  ],
+}]);
+const htJob = w.acloneGetJobs().find(j => j.id === 'sc-ht');
+ok(htJob && htJob.findings.length === 2,
+   'normaliser drops HTTrack findings', JSON.stringify(htJob && htJob.findings));
+ok(htJob && htJob.findings.some(f => f.value === 'info@example.com')
+   && htJob.findings.some(f => /wordpress/i.test(f.value)),
+   'real email and generator stay');
+ok(htJob && !JSON.stringify(htJob.findings).toLowerCase().includes('httrack'),
+   'no HTTrack text remains in the job');
+ok(htJob && htJob.finding_count === 2,
+   'finding count excludes HTTrack rows', htJob && htJob.finding_count);
+ok(htJob && htJob.summary.meta === 1 && !htJob.summary.html_comment && htJob.summary.email === 1,
+   'summary counts drop the copier rows', htJob && htJob.summary);
+
+section('Active tab layout');
+// Structure only. Do not sw('active') or acloneRender() here: both clear
+// the findings pane the view-source section still has on screen.
+const optFold = d.getElementById('aclone-options');
+const histFold = d.getElementById('aclone-history');
+const findingsEl = d.getElementById('aclone-findings');
+ok(optFold && optFold.tagName === 'DETAILS', 'clone options fold is a details element');
+ok(optFold && optFold.contains(d.getElementById('aclone-depth'))
+   && optFold.contains(d.getElementById('aclone-opsec')),
+   'depth and OPSEC toggles stay inside clone options');
+ok(histFold && histFold.tagName === 'DETAILS' && histFold.contains(d.getElementById('aclone-jobs')),
+   'clone history wraps the job list');
+ok(histFold && !histFold.open, 'clone history starts collapsed', histFold && histFold.open);
+ok(findingsEl && histFold && !!(findingsEl.compareDocumentPosition(histFold) & 4)
+   && !histFold.contains(findingsEl),
+   'findings sit above clone history');
+ok(!!d.getElementById('aclone-queue') && !!d.getElementById('aclone-url')
+   && !!d.getElementById('aclone-start'),
+   'the URL field, queue, and start button stay on the form');
+ok(!!d.getElementById('aew-urls') && !!d.getElementById('aew-start')
+   && d.getElementById('aew-opsec') && d.getElementById('aew-opsec').checked,
+   'EyeWitness has a target list and respects OPSEC by default');
+ok(!!d.getElementById('dr-ew-active'), 'Domain Recon has EyeWitness in Active');
+
 const srcCalls = [];
 const origFetchJson = w.fetchJson;
 w.fetchJson = async function (url, opts) {
@@ -380,6 +439,13 @@ ok(typeof w.acloneSendSelectedAssets === 'function', 'acloneSendSelectedAssets i
        e && e.message);
   }
 
+  w.acloneShowFindings('sc-ht');
+  const htPane = d.getElementById('aclone-findings');
+  ok(htPane && !/website mirror utility/i.test(htPane.textContent || '')
+     && /info@example\.com/.test(htPane.textContent || '')
+     && /WordPress/.test(htPane.textContent || ''),
+     'findings pane omits the HTTrack description', htPane && htPane.textContent);
+
   section('Prompt inventory and search_intel see Site Clone findings');
   setupCampaign();
   w.acloneSaveJobs([{
@@ -408,6 +474,338 @@ ok(typeof w.acloneSendSelectedAssets === 'function', 'acloneSendSelectedAssets i
   const found = JSON.stringify(res);
   ok(/osint@example.com/.test(found) && /site_clone/.test(found),
      'search_intel finds an email on a finished clone job', found.slice(0, 500));
+
+  section('hosts with web services queue in Active');
+  // _assetRowsById is a script-level let, so assign it inside the page.
+  const assetRows = {
+    h1: { id: 'h1', name: 'vpn', type: 'HOST', ip: '203.0.113.9', fqdn: 'vpn.example.com' },
+    ssh: { id: 'ssh', name: '22/tcp (ssh OpenSSH 8.0)', type: 'SERVICE', product: 'OpenSSH',
+      detail: 'OpenSSH 8.0', host_ip: '203.0.113.9', hostnames: ['vpn.example.com'] },
+    web: { id: 'web', name: '443/tcp (https nginx 1.18.0)', type: 'SERVICE', product: 'nginx',
+      detail: 'nginx 1.18.0', host_ip: '203.0.113.9',
+      hostnames: '["vpn.example.com","www.example.com"]' },
+    web2: { id: 'web2', name: '8080/tcp (http Apache httpd)', type: 'SERVICE', product: 'Apache httpd',
+      detail: 'Apache httpd', host_ip: '203.0.113.9', hostnames: [] },
+    smbhost: { id: 'smbhost', name: 'files', type: 'HOST', ip: '198.51.100.4' },
+    smb: { id: 'smb', name: '445/tcp (microsoft-ds Samba)', type: 'SERVICE', product: 'Samba',
+      detail: 'Samba', host_ip: '198.51.100.4', hostnames: [] },
+    plain: { id: 'plain', name: '80/tcp (http)', type: 'SERVICE', host_ip: '203.0.113.10',
+      hostnames: ['app.example.com'] },
+  };
+  w.eval('_assetRowsById = ' + JSON.stringify(assetRows));
+  const hostUrls = w.acloneUrlsFromAsset(assetRows.h1);
+  ok(hostUrls[0] === 'https://vpn.example.com',
+     'a host uses the first hostname of its https service', hostUrls);
+  ok(hostUrls.indexOf('http://203.0.113.9:8080') !== -1,
+     'a non-default http port on that host is its own URL', hostUrls);
+  ok(!hostUrls.some(u => /www\.example\.com/.test(u)),
+     'extra hostnames on one service are not extra clone URLs', hostUrls);
+  ok(!hostUrls.some(u => /22\b|ssh/i.test(u)), 'ssh on the same host is not a clone URL', hostUrls);
+  ok(w.acloneUrlsFromAsset(assetRows.ssh).length === 0, 'an ssh service yields no URL');
+  ok(w.acloneUrlsFromAsset(assetRows.smbhost).length === 0,
+     'a host with only smb yields no URL');
+  ok(w.acloneUrlsFromAsset(assetRows.plain)[0] === 'http://app.example.com',
+     'port 80 stays http and omits the default port',
+     w.acloneUrlsFromAsset(assetRows.plain));
+  const campUrls = w.acloneCandidateUrls();
+  ok(campUrls.indexOf('https://vpn.example.com') !== -1
+     && campUrls.indexOf('http://203.0.113.9:8080') !== -1,
+     'From campaign lists web services', campUrls);
+  ok(!campUrls.some(u => /198\.51\.100\.4/.test(u)),
+     'From campaign skips a host that has no web service', campUrls);
+
+  d.querySelectorAll('#pnl-targets .trow-cb').forEach(cb => { cb.checked = false; });
+  const hold = d.createElement('div');
+  hold.innerHTML = '<table><tbody>'
+    + '<tr data-aid="h1"><td><input type="checkbox" class="trow-cb" data-label="vpn" checked></td></tr>'
+    + '<tr data-aid="smbhost"><td><input type="checkbox" class="trow-cb" data-label="files"></td></tr>'
+    + '</tbody></table>';
+  d.getElementById('pnl-targets').appendChild(hold);
+  let cloneStarts = 0;
+  const fetchBeforeSend = w.fetchJson;
+  w.fetchJson = async function () {
+    cloneStarts += 1;
+    return fetchBeforeSend.apply(this, arguments);
+  };
+  w.acloneSendSelectedAssets();
+  ok(cloneStarts === 0, 'sending a host to Active does not start the clone');
+  w.fetchJson = fetchBeforeSend;
+  ok((d.getElementById('aclone-url').value || '') === 'https://vpn.example.com',
+     'Clone in Active fills the first web service', d.getElementById('aclone-url').value);
+  const queue = d.getElementById('aclone-queue');
+  ok(queue && /vpn\.example\.com/.test(queue.textContent || '')
+     && /203\.0\.113\.9:8080/.test(queue.textContent || ''),
+     'the other web services stay in a queue', queue && queue.textContent);
+  const queued = queue && queue.querySelector('.aclone-q[data-url="http://203.0.113.9:8080"]');
+  ok(!!queued, 'each queued service is a button');
+  if (queued) w.acloneUseQueued(queued);
+  ok(d.getElementById('aclone-url').value === 'http://203.0.113.9:8080',
+     'picking a queued service fills the URL and does not start a clone',
+     d.getElementById('aclone-url').value);
+  d.querySelectorAll('#pnl-targets .trow-cb').forEach(cb => { cb.checked = false; });
+  hold.querySelector('[data-aid="smbhost"] .trow-cb').checked = true;
+  d.getElementById('aclone-url').value = 'https://sentinel.example';
+  w.acloneSendSelectedAssets();
+  ok(d.getElementById('aclone-url').value === 'https://sentinel.example',
+     'a host with no web service is not sent', d.getElementById('aclone-url').value);
+
+  section('eyewitness send');
+  d.querySelectorAll('#pnl-targets .trow-cb').forEach(cb => { cb.checked = false; });
+  hold.querySelector('[data-aid="h1"] .trow-cb').checked = true;
+  d.getElementById('aew-urls').value = '';
+  let ewStarts = 0;
+  w.fetchJson = async function () { ewStarts += 1; return { ok: false, error: 'should not start' }; };
+  w.aewSendSelectedAssets();
+  ok(ewStarts === 0, 'sending targets to EyeWitness does not start the scan');
+  w.fetchJson = fetchBeforeSend;
+  const ewBox = d.getElementById('aew-urls');
+  ok(ewBox && ewBox.value.indexOf('https://vpn.example.com') !== -1
+     && ewBox.value.indexOf('http://203.0.113.9:8080') !== -1
+     && ewBox.value.indexOf('198.51.100.4') === -1,
+     'EyeWitness in Active lists each web service and skips the smb host', ewBox && ewBox.value);
+  ok(d.getElementById('pnl-active').classList.contains('on'), 'EyeWitness send opens the Active tab');
+  d.getElementById('aew-urls').value = 'https://vpn.example.com\njavascript:alert(1)\nhttps://user:secret@vpn.example.com/admin';
+  const ewCalls = [];
+  w.fetchJson = async function (_url, opts) {
+    ewCalls.push(JSON.parse((opts && opts.body) || '{}'));
+    return { ok: true, status: 'queued', job_id: 'ew-smoke', url_count: 1 };
+  };
+  await w.aewStart();
+  ok(ewCalls[0] && ewCalls[0].action === 'start' && ewCalls[0].urls.length === 1
+     && ewCalls[0].urls[0] === 'https://vpn.example.com'
+     && String(ewCalls[0].job_id || '').indexOf('ew-') === 0
+     && ewCalls[0].options && ewCalls[0].options.respect_opsec === true,
+     'Start EyeWitness posts the cleaned list', ewCalls[0]);
+  ok(!/secret/.test(JSON.stringify(ewCalls[0] || {})), 'a URL with credentials is not sent');
+  const ewJob = d.getElementById('aew-jobs');
+  ok(ewJob && /queued/i.test(ewJob.textContent || '') && ewJob.querySelectorAll('script').length === 0,
+     'the scan card shows queued as text', ewJob && ewJob.textContent);
+  w.fetchJson = fetchBeforeSend;
+  d.querySelectorAll('#pnl-targets .trow-cb').forEach(cb => { cb.checked = false; });
+
+  section('clone history collapses');
+  const histEl = d.getElementById('aclone-history');
+  histEl.open = false;
+  delete histEl.dataset.user;
+  delete histEl.dataset.prog;
+  w.acloneSaveJobs([
+    { id: 'sc-run', url: 'https://vpn.example.com', status: 'running', findings: [] },
+    { id: 'sc-old', url: 'https://example.com', status: 'done', findings: [] },
+  ]);
+  w.acloneRender();
+  const sum = d.getElementById('aclone-history-sum');
+  ok(sum && sum.textContent === 'Clone history (2 · 1 running)',
+     'history summary counts jobs and how many are running', sum && sum.textContent);
+  ok(!histEl.open, 'a refresh does not open clone history');
+  ok(/vpn\.example\.com/.test(d.getElementById('aclone-jobs').textContent || ''),
+     'job rows stay inside the history fold', d.getElementById('aclone-jobs').textContent);
+  histEl.dataset.prog = '1';
+  histEl.dispatchEvent(new w.Event('toggle'));
+  ok(histEl.dataset.user !== '1' && !histEl.dataset.prog,
+     'a programmatic open does not count as the operator collapsing history');
+  histEl.dispatchEvent(new w.Event('toggle'));
+  ok(histEl.dataset.user === '1', 'the operator toggling history is remembered');
+  histEl.open = false;
+  w.acloneLoad();
+  ok(!histEl.open, 'returning to Active leaves history collapsed after the operator closed it');
+  delete histEl.dataset.user;
+  histEl.open = false;
+  w.acloneLoad();
+  ok(histEl.open, 'Active opens history when a clone is running and the operator has not collapsed it');
+  const fetchBeforeStart = w.fetchJson;
+  w.fetchJson = async () => ({ ok: true, status: 'queued', job_id: 'sc-new' });
+  histEl.open = false;
+  histEl.dataset.user = '1';
+  d.getElementById('aclone-url').value = 'https://vpn.example.com';
+  try {
+    await w.acloneStart();
+    ok(histEl.open, 'starting a clone opens history');
+  } catch (e) {
+    ok(false, 'starting a clone opens history', e && e.message);
+  } finally {
+    w.fetchJson = fetchBeforeStart;
+  }
+
+  section('direct calls and the external-call log');
+  ok(!!d.getElementById('active-calls'), 'Active tab has a direct-calls log');
+  ok(!!d.getElementById('active-calls-csv') && !!d.getElementById('active-calls-json'),
+     'the call log exports as CSV and JSON');
+  const scopedSrc = fs.readFileSync(INDEX, 'utf8');
+  const scopedAt = scopedSrc.indexOf('const CAMP_SCOPED_KEYS');
+  const scopedBlock = scopedSrc.slice(scopedAt, scopedSrc.indexOf('];', scopedAt) + 2);
+  ok(scopedBlock.includes("'s.activeCalls'"), 'the call log is campaign-scoped');
+  w.localStorage.removeItem('s.activeCalls::camp-1');
+  const listed = w.activeEnqueueDirect([
+    { tool: 'http-get', target: 'https://example.com', host: 'example.com', port: 443, reason: 'website-title' },
+    { tool: 'http-get', target: 'https://alpha.example.com', host: 'alpha.example.com', port: 443, reason: 'fofa-no-key' },
+  ], 'domain-recon');
+  ok(listed === 2, 'two direct calls are queued', listed);
+  const again = w.activeEnqueueDirect([
+    { tool: 'http-get', target: 'https://example.com', host: 'example.com', port: 443, reason: 'website-title' },
+  ], 'domain-recon');
+  ok(again === 0, 'a call that is already queued is not listed again', again);
+  const callsHost = d.getElementById('active-calls');
+  ok(/https:\/\/example\.com/.test(callsHost.textContent || '')
+     && /https:\/\/alpha\.example\.com/.test(callsHost.textContent || ''),
+     'queued calls render on the Active tab', callsHost.textContent);
+  const queuedRows = w.getActiveCalls().filter(r => r.status === 'queued');
+  ok(queuedRows.length === 2 && queuedRows.every(r => r.ts && r.tool === 'http-get'),
+     'each queued call has a timestamp', JSON.stringify(queuedRows));
+  const dismiss = callsHost.querySelector('[data-active-act="dismiss"][data-active-id="' + queuedRows[0].id + '"]');
+  ok(!!dismiss, 'a queued call can be dismissed');
+  if (dismiss) dismiss.click();
+  const afterDismiss = w.getActiveCalls();
+  ok(afterDismiss.some(r => r.status === 'dismissed' && r.target === queuedRows[0].target)
+     && afterDismiss.some(r => r.status === 'queued' && r.target === queuedRows[1].target),
+     'dismiss appends a log row and leaves the other call queued',
+     JSON.stringify(afterDismiss.map(r => r.status + ' ' + r.target)));
+  let blob = null;
+  w._downloadBlob = function (content, filename, mime) { blob = { content: String(content), filename, mime }; };
+  w.activeExportCalls('csv');
+  ok(blob && /\.csv$/.test(blob.filename) && blob.content.indexOf('ts,tool,target,status') === 0
+     && blob.content.indexOf('website-title') !== -1 && blob.content.indexOf(queuedRows[0].ts) !== -1,
+     'CSV export is timestamped and names the call', blob && blob.content.slice(0, 180));
+  w.activeExportCalls('json');
+  let parsed = null;
+  try { parsed = JSON.parse(blob.content); } catch (e) { parsed = null; }
+  ok(Array.isArray(parsed) && parsed.some(r => r.ts && r.target === 'https://example.com'),
+     'JSON export is the timestamped call log', blob && blob.filename);
+  const use = d.getElementById('active-calls').querySelector('[data-active-act="clone"]');
+  let targetFetches = 0;
+  const fetchBeforeUse = w.fetchJson;
+  w.fetchJson = async function () { targetFetches += 1; return { ok: true }; };
+  if (use) use.click();
+  ok(targetFetches === 0, 'handing a listed call to Site Clone does not fetch the target');
+  ok(d.getElementById('aclone-url').value === 'https://alpha.example.com',
+     'Use in Site Clone fills the URL and does not start a clone',
+     d.getElementById('aclone-url').value);
+  w.fetchJson = async () => ({ ok: true, status: 'queued', job_id: 'sc-log' });
+  try {
+    await w.acloneStart();
+  } catch (e) {
+    ok(false, 'starting a clone writes a log row', e && e.message);
+  }
+  ok(w.getActiveCalls().some(r => r.tool === 'site-clone' && r.job_id === 'sc-log'
+     && r.status === 'queued' && r.ts),
+     'starting a clone writes a timestamped log row');
+  w.fetchJson = async () => ({
+    ok: true, status: 'running',
+    call_log: [
+      { ts: '2026-12-09T00:00:01Z', tool: 'dns-preflight', target: 'alpha.example.com', status: 'done', detail: '203.0.113.9', via: 'via TOR' },
+      { ts: '2026-12-09T00:00:02Z', tool: 'httrack', target: 'https://alpha.example.com', status: 'running', detail: 'mirror started', via: 'via TOR' },
+    ],
+  });
+  const polled = w.acloneGetJobs().find(j => j.id === 'sc-log');
+  await w.acloneRefreshOne(polled);
+  await w.acloneRefreshOne(w.acloneGetJobs().find(j => j.id === 'sc-log'));
+  const serverRows = w.getActiveCalls().filter(r => r.source === 'site-clone');
+  ok(serverRows.filter(r => r.tool === 'dns-preflight').length === 1
+     && serverRows.some(r => r.tool === 'httrack' && r.ts === '2026-12-09T00:00:02Z'),
+     'a status poll merges the server call log once',
+     JSON.stringify(serverRows));
+  w.fetchJson = fetchBeforeUse;
+
+  section('clone file browser');
+  setupCampaign();
+  ok(w.acloneFileHref('camp-1', 'sc-files', 'mirror/a b.html', true)
+     === '/clone-files/camp-1/sc-files/mirror/a%20b.html?dl=1',
+     'download href encodes the path and asks for an attachment',
+     w.acloneFileHref('camp-1', 'sc-files', 'mirror/a b.html', true));
+  ok(w.acloneFileHref('camp-1', 'sc-files', 'mirror/pic.png', false)
+     === '/clone-files/camp-1/sc-files/mirror/pic.png',
+     'image preview href is inline');
+  ok(w.acloneFileHref('camp-1', 'sc-files', 'mirror/../etc/passwd', true) === '',
+     'file href rejects parent segments');
+  ok(w.acloneFileHref('camp-1', 'sc-files', 'status.json', true) === '',
+     'file href stays under mirror, deobf, or ocr');
+  ok(w.acloneFileHref('camp/1', 'sc-files', 'mirror/a.html', true) === '',
+     'file href rejects a campaign id the API would not accept');
+  w.acloneSaveJobs([{ id: 'sc-files', url: 'https://example.com/files', status: 'done', findings: [] }]);
+  w.acloneRender();
+  const filesBtn = [...d.querySelectorAll('.aclone-job[data-job="sc-files"] button')]
+    .find(b => b.textContent === 'Files');
+  ok(!!filesBtn, 'job card has a Files button');
+  const browserHost = d.getElementById('aclone-browser');
+  ok(browserHost && d.getElementById('aclone-history').contains(browserHost)
+     && d.getElementById('aclone-history').contains(d.getElementById('aclone-jobs')),
+     'the file browser mounts inside clone history, above the job list');
+  const fileCalls = [];
+  const fetchBeforeFiles = w.fetchJson;
+  w.fetchJson = async function (_url, opts) {
+    const body = JSON.parse((opts && opts.body) || '{}');
+    fileCalls.push(body);
+    if (body.op === 'preview') {
+      return {
+        ok: true, kind: 'text', path: body.path, size: 40,
+        text: '<script>alert(1)</script>', truncated: false,
+      };
+    }
+    return {
+      ok: true, path: body.path || '', truncated: false,
+      entries: [
+        { name: '<img src=x onerror=alert(1)>', path: 'mirror/x.html', kind: 'file', size: 40, preview: 'text' },
+        { name: 'pic.png', path: 'mirror/pic.png', kind: 'file', size: 8, preview: 'image' },
+        { name: 'sub', path: 'mirror/sub', kind: 'dir' },
+      ],
+    };
+  };
+  try {
+    const histEl = d.getElementById('aclone-history');
+    histEl.open = false;
+    await w.acloneOpenFiles('sc-files');
+    ok(histEl.open, 'opening files opens clone history');
+    ok(fileCalls[0] && fileCalls[0].action === 'files' && fileCalls[0].op === 'list'
+       && fileCalls[0].job_id === 'sc-files' && fileCalls[0].campaign_id === 'camp-1',
+       'the browser lists through the site-clone webhook', fileCalls[0]);
+    const list = d.getElementById('aclone-b-list');
+    const hostile = list && [...list.querySelectorAll('.aclone-b-ent')]
+      .find(b => b.textContent.indexOf('onerror') !== -1);
+    ok(!!hostile && hostile.textContent.indexOf('<img') !== -1
+       && list.querySelectorAll('img').length === 0
+       && (dlAttr => dlAttr.indexOf('<') === -1 && dlAttr.indexOf('>') === -1)(list.querySelector('a.aclone-b-dl').getAttribute('download') || ''),
+       'a hostile file name is shown as text and the download name is plain',
+       list && list.innerHTML);
+    const dl = list && list.querySelector('a.aclone-b-dl');
+    ok(dl && dl.getAttribute('href') === '/clone-files/camp-1/sc-files/mirror/x.html?dl=1'
+       && !dl.hasAttribute('target'),
+       'each file has an attachment download link', dl && dl.outerHTML);
+    const filter = d.querySelector('#aclone-browser .aclone-b-filter');
+    filter.value = 'pic';
+    filter.dispatchEvent(new w.Event('input'));
+    ok(d.querySelectorAll('#aclone-b-list .aclone-b-ent').length === 1
+       && d.querySelector('#aclone-b-list .aclone-b-ent').textContent === 'pic.png',
+       'the name filter hides the other entries');
+    filter.value = '';
+    filter.dispatchEvent(new w.Event('input'));
+    hostile.click();
+    for (let i = 0; i < 20 && !d.getElementById('aclone-b-pre'); i++) {
+      await new Promise(r => setTimeout(r, 10));
+    }
+    const pre = d.getElementById('aclone-b-pre');
+    ok(pre && pre.textContent.indexOf('<script>alert(1)</script>') !== -1
+       && pre.querySelectorAll('script').length === 0,
+       'HTML preview is text and is not inserted as a script', pre && pre.innerHTML);
+    ok(fileCalls.some(c => c.action === 'files' && c.op === 'preview' && c.path === 'mirror/x.html'),
+       'preview posts action=files op=preview', fileCalls);
+    const pic = [...d.querySelectorAll('.aclone-b-ent')].find(b => b.textContent === 'pic.png');
+    if (pic) pic.click();
+    const img = d.querySelector('.aclone-b-img');
+    ok(img && img.getAttribute('src') === '/clone-files/camp-1/sc-files/mirror/pic.png'
+       && img.getAttribute('src').indexOf('dl=1') === -1,
+       'an image preview loads the inline file URL', img && img.outerHTML);
+    const sub = [...d.querySelectorAll('.aclone-b-ent')].find(b => b.textContent === 'sub/');
+    if (sub) sub.click();
+    for (let i = 0; i < 20 && !fileCalls.some(c => c.path === 'mirror/sub'); i++) {
+      await new Promise(r => setTimeout(r, 10));
+    }
+    ok(fileCalls.some(c => c.op === 'list' && c.path === 'mirror/sub'),
+       'a folder opens the next listing', fileCalls.map(c => c.path));
+    const close = [...d.querySelectorAll('#aclone-browser button')].find(b => b.textContent === 'Close');
+    if (close) close.click();
+    ok(!d.getElementById('aclone-b-list'), 'Close removes the file browser');
+  } finally {
+    w.fetchJson = fetchBeforeFiles;
+  }
 
   console.log(`\n${failures ? 'FAILED' : 'PASSED'}: ${checks - failures}/${checks} checks`);
   process.exit(failures ? 1 : 0);

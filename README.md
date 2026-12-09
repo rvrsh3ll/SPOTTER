@@ -327,6 +327,15 @@ cd ew-out && zip -r ../ew-out.zip .                              # zip the whole
 `--single` and `--validate-urls` are skipped on purpose: they do not write `Requests.csv`
 or `ew.db`, which the parser needs.
 
+**From the Active tab**, Targets → Assets → **EyeWitness in Active** (and the same
+button on Domain Recon and an organization card) queues those web targets. Review
+the list and start the scan. EyeWitness runs in its own container, one list at a
+time, up to 80 URLs. Respect OPSEC wraps the browser in proxychains with remote
+DNS. Upstream EyeWitness applies `--proxy-ip` to its header fetch only, so the
+scan does not pass that flag. A finished run is imported as `Website` nodes and
+the screenshots show on the **Web** tab. This is a live scan. The Ingest path
+above is still how an EyeWitness directory produced outside SPOTTER gets in.
+
 **Upload it** on the Ingest tab (WF06 sniffs the ZIP's members — `Requests.csv` / `ew.db` /
 `screens/*.png` — and routes it to the EyeWitness parser). A ZIP over 32 MB is chunked
 to disk first; one over the 1 GB in-runner cap is left there and the ack names the host
@@ -604,7 +613,28 @@ Open findings on a finished job can **View source** for a finding that
 came from deobfuscated JavaScript, a sourcemap, or OCR: a read-only
 window of the recovered file (path under `deobf/` / `ocr/`, surrounding
 lines, secret-shaped strings scrubbed). The snippet is rendered as text
-and is never executed in the browser. JS-discovered API URLs and paths
+and is never executed in the browser.
+
+**Files** on a job opens a folder browser for that clone. It lists
+`mirror/`, recovered JavaScript under `deobf/`, and OCR text under
+`ocr/`, one folder at a time. HTML and JavaScript are previewed as text
+with secret-shaped strings masked. Raster images (PNG, JPEG, GIF, WebP,
+BMP, ICO) preview in the page. Download saves the stored file.
+HTTrack's cache, unfinished `*.tmp` downloads, and its cookie jar are
+hidden, as are `status.json` and `proxychains.conf`. Listing and preview
+go through workflow 32 (`action=files`). The bytes are
+`GET /clone-files/<campaign>/<job>/<path>` on the dashboard, behind the
+same session as the rest of the UI, and only image types are served
+inline. After a change to this path, rebuild the clone API, recreate
+the dashboard nginx, and redeploy workflow 32:
+
+```bash
+sudo ./spotter compose up -d --build site-clone-api
+sudo ./spotter compose up -d --force-recreate spotter-ui
+sudo ./scripts/deploy_workflow.sh n8n-workflows/32-site-clone.json
+```
+
+JS-discovered API URLs and paths
 are written to the campaign sketch as WebAsset nodes. Endpoints on the
 same registrable domain as the cloned site are also linked to any
 existing org apex WebAsset (`{domain} (web)`); third-party hosts stay
@@ -2101,7 +2131,8 @@ everyone until claimed with `scripts/spotter_user.py adopt <campaign_id> <userna
 Sharing covers the campaign record and its Flowsint sketch (the graph). It does **not** move
 per-operator local state — analyses, dossier annotations and tech intel live in each
 browser's `localStorage`, so a shared campaign shows the shared *graph*, not the owner's
-annotations.
+annotations. The Prompt-tab transcript is private in the same way: it is sealed in
+`auth.db` for the operator who wrote it, one campaign at a time, and is not part of the share.
 
 ### 5. Configure Flowsint credentials
 
@@ -2124,7 +2155,7 @@ annotations.
 
 ### 6. Deploy workflows
 
-Bootstrap deploys every file in `n8n-workflows/` (currently 32, including Site Clone). A later git pull does not import new workflow files by itself; `sudo ./scripts/deploy_workflow.sh --all` (or the one new file) does. To deploy repository changes later, use
+Bootstrap deploys every file in `n8n-workflows/` (currently 36, including Site Clone and Active EyeWitness). A later git pull does not import new workflow files by itself; `sudo ./scripts/deploy_workflow.sh --all` (or the one new file) does. To deploy repository changes later, use
 `scripts/deploy_workflow.sh`; do not import the JSON files through the n8n UI,
 which can leave active workflows and publication pointers inconsistent. The table
 below is an inventory of the workflow files, not a manual import procedure:
@@ -2164,6 +2195,7 @@ below is an inventory of the workflow files, not a manual import procedure:
 | `30-russian-corporate-intel.json` | Queries public Russian corporate registries (EGRUL, PEP, procurement, courts, bailiffs) through the campaign OPSEC envelope |
 | `35-china-recon.json` | `POST /webhook/china-recon` looks up one Chinese domain or company name on ZoomEye and FOFA, optionally a CNBiz or Tianyancha registry and Boss Zhipin jobs, and writes `Company`, `WebAsset`, and `Service` nodes. ICP numbers are properties. See [docs/WF35-China-OSINT-Recon.md](docs/WF35-China-OSINT-Recon.md). Ships **active**. After a pull, `sudo ./scripts/deploy_workflow.sh n8n-workflows/35-china-recon.json` |
 | `32-site-clone.json` | Active tab Site Clone — `POST /webhook/site-clone` starts, polls, cancels and reads recovered source from an HTTrack clone in `site-clone-api`. Ships **active**. After a git pull that adds or changes this file, run `sudo ./scripts/deploy_workflow.sh n8n-workflows/32-site-clone.json` (bootstrap is the only install step that deploys new workflows on its own) |
+| `36-eyewitness.json` | Active tab EyeWitness — `POST /webhook/eyewitness` starts, polls, and cancels a screenshot scan in `eyewitness-api`. A finished run is imported as `Website` nodes. Ships **active**. After a pull, `sudo ./scripts/deploy_workflow.sh n8n-workflows/36-eyewitness.json` |
 
 ### 6b. Register the ADRisk custom type (needed for PingCastle ingest)
 
@@ -2243,9 +2275,11 @@ for the password (Settings → Account), back up `webui.db` *and its `-wal`* fir
 to match. Three separate credentials get confused here: this account; the **SPOTTER portal login**
 that nginx `auth_request` gates the dashboard with (`deployment/auth-data/auth.db`, managed by
 `scripts/spotter_user.py passwd`); and the dashboard **Prompt tab**, which has no credential of its
-own — its "API key" is an Open WebUI JWT that LLM CONFIG → Connect mints from this account and caches
-in `localStorage`. That JWT carries the user *id* and is signed with `WEBUI_SECRET_KEY`, so an email
-change leaves live sessions working; only a password change requires re-Connecting.
+own — its "API key" is an Open WebUI JWT that LLM CONFIG → Connect mints from this account.
+Signed in, that JWT and the Prompt-tab transcript are sealed in `deployment/auth-data/auth.db`
+(see INSTALL.md §6). They are not written to `localStorage`. That JWT carries the user *id*
+and is signed with `WEBUI_SECRET_KEY`, so an email change leaves live sessions working; only a
+password change requires re-Connecting.
 
 ---
 
@@ -2282,9 +2316,14 @@ this checklist:
   is why that tier is not tracked and not meant to travel to a fresh install. Do NOT copy the source
    host's copy: generate a fresh one, or the two installs share a JWT signing key and a
    vault key. `AUTH_SECRET`, `MASTER_VAULT_KEY_V1`, `NEO4J_PASSWORD`,
-   `WEBUI_SECRET_KEY`, `N8N_PASSWORD`, `N8N_ENCRYPTION_KEY`, `TUNNEL_API_TOKEN` can be
-   regenerated with `deployment/setup-secrets.sh` on a clean `.env` (a fresh Flowsint DB
-   means the old `N8N_ENCRYPTION_KEY` no longer needs to match anything).
+   `WEBUI_SECRET_KEY`, `N8N_PASSWORD`, `N8N_ENCRYPTION_KEY`, `TUNNEL_API_TOKEN`, and
+   `SPOTTER_OPERATOR_STATE_KEY` can be regenerated with `deployment/setup-secrets.sh` on a
+   clean `.env` (a fresh Flowsint DB means the old `N8N_ENCRYPTION_KEY` no longer needs to
+   match anything). Regenerating `SPOTTER_OPERATOR_STATE_KEY` makes any Open WebUI tokens
+   and Prompt transcripts already sealed in `auth.db` unreadable. On a fresh install nothing
+   has been stored, so a new value is safe. When you clone an install that already has them,
+   copy this key with `deployment/auth-data` instead of regenerating it. Login and the graph
+   keep working either way.
   Vendor credentials are also local-only; enter optional keys on the new host with
   `scripts/spotter_secret.py set <KEY>` rather than expecting Git to supply them.
 4. **Re-provision Flowsint-specific IDs** — these are UUIDs from *your* Flowsint instance
@@ -2317,7 +2356,7 @@ which one this host is on and whether a copy of the folder would be a complete b
 | Open WebUI — `webui.db` | `/app/backend/data` | `data/open-webui` | `spotter_open_webui_data` | as above |
 | Tor guard set | `/var/lib/spotter-tor` | `data/tor` | `spotter_spotter_tor_data` | as above |
 | vLLM model cache (~32 GB) | `/root/.cache/huggingface` | *(stays a volume by design)* | `spotter_vllm_model_cache` | **no** |
-| Operator accounts — `auth.db` | `/data` | `deployment/auth-data` | same — always in-folder | yes |
+| Operator accounts, sealed Open WebUI token, Prompt transcripts — `auth.db` | `/data` | `deployment/auth-data` | same — always in-folder | yes |
 | CVE / MITRE / PoC / RAG caches | `/data/spotter-cache` | `.spotter-cache` | same | yes |
 | EyeWitness screenshots | `/data/screenshots` | `screenshots` | same | yes |
 | SharpHound drop folder | `/data/sharphound-drops` | `sharphound-drops` | same | yes |
@@ -2384,7 +2423,7 @@ volumes (`scripts/spotter_compose.sh` supplies it).
 
 **Not carried by any of this:** campaign annotations, analysis history and the ingest log
 live in the operator's *browser*, in localStorage, not on the host. A perfect host
-migration still lands on a new box with no campaigns until each operator re-creates them. Because the Postgres/Neo4j data is preserved, the per-install Flowsint UUIDs from
+migration still lands on a new box with no campaigns until each operator re-creates them. The Open WebUI token and Prompt-tab transcripts *are* on the host, sealed inside `deployment/auth-data/auth.db`. They travel with that file and stay unreadable unless `SPOTTER_OPERATOR_STATE_KEY` in `secrets/machine.sops.env` travels with them. Because the Postgres/Neo4j data is preserved, the per-install Flowsint UUIDs from
 step 4 stay valid and do **not** need to be recreated. Caveat: raw volume copies require the
 target to run the same image versions (pinned in the compose files) and the same CPU
 architecture; across architectures, use `pg_dump` / `neo4j-admin database dump` for the two
@@ -2414,7 +2453,7 @@ A schedule trigger carries no request body, so it has no `sketch_id` to send. **
 - **Bundles are portable across installs.** The bundle carries the definitions of the custom node types its graph uses (GPO, Subdomain, SocialProfile, …), and import recreates any the target install is missing. This matters: Flowsint's graph serializer raises on an unresolvable `nodeType` with no per-node guard, so one missing type makes `GET /graph` return HTTP 500 for the *whole* sketch. If a type cannot be resolved, the import aborts before creating anything.
 - A failed import offers to roll back the partially created sketch. Decline, and the campaign is flagged **⚠ partial import** in the list rather than passing as complete.
 
-Not carried in a bundle: another operator's browser-local annotations (they live in *their* browser), the regenerable `s.targets_cache`, and chat transcripts (in-memory only — use the Prompt tab's own `Export ▾`). Integral floats outside the `x`/`y` layout coordinates come back as Neo4j integers; Flowsint's models coerce, so this is cosmetic.
+Not carried in a bundle: another operator's browser-local annotations (they live in *their* browser), the regenerable `s.targets_cache`, and Prompt-tab transcripts. A transcript is sealed in `auth.db` for the operator who wrote it, one campaign at a time, and is not part of the share or the `.spotter` file. Use the Prompt tab's own `Export ▾` for a portable copy. Integral floats outside the `x`/`y` layout coordinates come back as Neo4j integers; Flowsint's models coerce, so this is cosmetic.
 
 ---
 
@@ -2521,6 +2560,8 @@ python3 scripts/check_workflow_regressions.py
 python3 scripts/smoke_pingcastle.py        # PingCastle XML/JSON -> graph
 python3 scripts/smoke_nessus.py            # Nessus CSV and .nessus XML produce the identical graph
 python3 scripts/smoke_eyewitness.py        # EyeWitness zip, both Requests.csv header variants
+python3 scripts/smoke_eyewitness_scan.py   # Active-tab EyeWitness options, proxy, and the kill switch
+python3 scripts/smoke_operator_state.py    # sealed Open WebUI token and Prompt transcript
 python3 scripts/smoke_scoutsuite.py        # ScoutSuite artifact directory / zip
 python3 scripts/smoke_upload_router.py     # detection + dispatch, incl. subfinder/httpx JSON-lines
                                            # and the zip_unknown -> loud error path
@@ -2562,6 +2603,7 @@ node scripts/smoke_frontend_context_budget.js  # Prompt-tab turn budgeting
 node scripts/smoke_frontend_domain_creds.js    # Credential & Breach Exposure: attribution, mask/reveal, expansion
 node scripts/smoke_frontend_super_enrich.js    # Super-Enrich result rendering
 node scripts/smoke_frontend_infra_opsec.js     # Infrastructure tab, every sidecar call stubbed
+node scripts/smoke_frontend_active.js          # Active tab Site Clone and EyeWitness
 node scripts/smoke_frontend_oos.js             # out-of-scope marks
 node scripts/smoke_frontend_tunnel_token.js    # tunnel control-plane token handling
 node scripts/smoke_frontend_recon_cache.js     # recon cache under a full localStorage: degrade, disclose, reclaim
@@ -2666,8 +2708,14 @@ SPOTTER/
 │   ├── 26-web-inventory.json              # Website nodes + screenshots for the Web tab
 │   ├── 27-super-enrich.json               # Identity pivot: corporate identity -> real-world persona
 │   ├── 28-adaptix-ingestor.json           # OBSERVE: poll the Adaptix teamserver Web API (poll, not push)
+│   ├── 29-analysis-correction.json        # Capture operator corrections for analysis history
+│   ├── 30-russian-corporate-intel.json    # Russian corporate registry lookup
 │   ├── 31-tuoni-ingestor.json             # OBSERVE: poll the Tuoni teamserver REST API (poll, not push)
-│   └── 29-analysis-correction.json        # Capture operator corrections for analysis history
+│   ├── 32-site-clone.json                 # Active tab Site Clone (HTTrack) and its file browser
+│   ├── 33-linkedin-override.json          # Operator corrections for a LinkedIn profile
+│   ├── 34-ui-results.json                 # UI result cache
+│   ├── 35-china-recon.json                # China OSINT recon (ZoomEye, FOFA, registries)
+│   └── 36-eyewitness.json                 # Active tab EyeWitness screenshot scan
 │
 ├── flowsint-custom/
 │   ├── types/                             # Custom Flowsint node types (Pydantic)
@@ -2710,6 +2758,14 @@ SPOTTER/
 │   └── nginx.conf                         # nginx configuration
 │
 ├── auth-api/                              # SPOTTER portal authentication sidecar
+│   ├── app.py
+│   └── Dockerfile
+│
+├── eyewitness-api/                        # Active-tab EyeWitness scanner (no host port)
+│   ├── app.py
+│   └── Dockerfile
+│
+├── site-clone-api/                        # Active-tab Site Clone and its file browser
 │   ├── app.py
 │   └── Dockerfile
 │
@@ -2840,7 +2896,9 @@ keeps PascalCase); a label that does not exist yields zero rows without error, s
 safe on a sketch that never ingested that source. `HOST`/`IP` rows open the device-dossier modal;
 other asset types open a lightweight inline-props modal (`openAssetDetail`, no extra fetch). The
 response carries `asset_list` / `asset_total` for the tab, plus a `device_list` host subset the
-chat's `list_targets` tool maps over. Pinned by `scripts/smoke_frontend_assets.js`.
+chat's `list_targets` tool maps over. The section head, People/Assets switch, search box, and
+Action menu stay pinned while the roster scrolls, so a long list can be acted on without
+returning to the top. Pinned by `scripts/smoke_frontend_assets.js`.
 
 Each address is **paired inline with its name** in the Name cell (no extra column): an `IP` row
 shows the FQDN it resolves to (`· host.corp.local`), a `HOST` row shows its captured `ip`
@@ -3305,6 +3363,13 @@ stays a deliberate, one-target-at-a-time decision. Targets that fail to fetch ar
 *Not exported* section with the reason, so a missing person is never mistaken for a clean one.
 
 ### Prompt tab — what the chat can read
+
+The conversation is saved with the signed-in operator, one transcript per campaign, and restored
+on the next sign-in in any browser. It is sealed in `auth.db` under `SPOTTER_OPERATOR_STATE_KEY`
+and is not written to `localStorage`. **Clear** deletes that campaign's server copy. Switching
+campaigns saves the one you leave and loads the one you enter. If the wrapping key is unset,
+nothing is stored: the Open WebUI token stays in this tab (`sessionStorage`) and the transcript
+stays in page memory. Open WebUI's own chat tables stay empty; this tab keeps its own copy.
 
 The chat runs a tool-calling loop against **both** halves of the campaign data. Graph tools are proxied
 through workflow 08; the intelligence collected by workflows 05/10/12/13 is cached per campaign in the

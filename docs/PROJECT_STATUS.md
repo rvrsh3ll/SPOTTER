@@ -84,9 +84,17 @@ Typical job, in order:
    snippet of a `deobf/` / `ocr/` / mirror file through
    `POST /jobs/<id>/source`. Rendered as text; never executed in the browser.
    The modal closes with X, Escape, or a backdrop click.
-9. **Sketch ingest** — when status is `done`, WF32 calls
+9. **Files** — **Files** on a job lists `mirror/`, `deobf/`, and `ocr/` one
+   folder at a time (`action=files`). Text preview is secret-scrubbed and
+   shown as text. Raster images preview inline. Download is the stored file
+   via `GET /clone-files/<campaign>/<job>/<path>` (session-gated nginx proxy
+   onto `GET /raw/...`). HTML and scripts are attachments
+   (`Content-Type: application/octet-stream`), not documents on the dashboard
+   origin. HTTrack cache, `*.tmp`, the cookie jar, `status.json`, and
+   `proxychains.conf` are not listed.
+10. **Sketch ingest** — when status is `done`, WF32 calls
    `site_clone_ingest.ingest_findings()` once (see §3).
-10. **Prompt index** — WF32 then calls `site_rag.index_offline_tree()` on
+11. **Prompt index** — WF32 then calls `site_rag.index_offline_tree()` on
     `mirror/`, recovered JS under `deobf/`, and OCR text, writing the
     per-campaign `company_site__<sketch_id>` collection the Prompt tab already
     queries. The target is not contacted again. Re-cloning one host replaces
@@ -108,6 +116,17 @@ Host rebuild after clone-sidecar changes:
 ```bash
 sudo ./spotter compose up -d --build --force-recreate site-clone-api site-clone-deobf
 sudo ./spotter doctor
+```
+
+The file browser also needs a new route in `site-clone-api/app.py` (that
+file is copied into the image) and a `/clone-files/` block in
+`frontend/nginx.conf` (rendered when `spotter-ui` starts). Listing uses
+workflow 32, so that JSON has to be deployed too:
+
+```bash
+sudo ./spotter compose up -d --build site-clone-api
+sudo ./spotter compose up -d --force-recreate spotter-ui
+sudo ./scripts/deploy_workflow.sh n8n-workflows/32-site-clone.json
 ```
 
 `git pull` does not import n8n workflows. If the webhook is missing or
@@ -271,12 +290,12 @@ on current `dev`; re-run the pack before merging to `main`.
    clone ingest writes individuals; optional auto-enrich (or a clear prompt)
    after a successful clone; if multi-domain enrich should be one WF13 run
    rather than a frontend loop, that is a workflow change, not just UI.
-2. **Make Active more than cloning.** Site Clone is the first Active feature.
-   Candidates for the same tab, under the same OPSEC envelope and caps:
-   port scans, screenshots, and header/TLS checks. Not started; product
-   choice of which to add is still open. Do not confuse this with existing
-   Ingest-tab EyeWitness or nmap upload paths, which are offline artifact
-   ingest, not Active-tab probing.
+2. **Make Active more than cloning.** Site Clone and EyeWitness screenshots
+   are on the Active tab, under the same OPSEC envelope. EyeWitness is a live
+   scan (workflow 36, `eyewitness-api`): Targets → Assets sends web targets
+   to the list, and a finished run is ingested onto the Web tab. Port scans
+   and header/TLS checks are still not started. The Ingest-tab EyeWitness and
+   nmap paths remain offline artifact ingest.
 3. Re-run and fix any remaining frontend smoke failures before merge (none
    currently recorded after `e6a61c5`).
 4. After the operator validates Site Clone, Enrich Domain, token rotation,

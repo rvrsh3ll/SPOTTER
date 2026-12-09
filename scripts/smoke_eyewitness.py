@@ -17,6 +17,7 @@ Runs fully offline — no Neo4j, no n8n. Exit non-zero on any failed assertion.
 
 import io
 import os
+import subprocess
 import sys
 import tempfile
 import zipfile
@@ -160,6 +161,17 @@ def main() -> int:
           check(bool(old_row.get("screenshot_url")), "old header: screenshot_url set")
           check(any(e["label"] == "RESOLVES_TO" for e in old_res.edges),
               "old header: synthesized website resolves to Domain-as-IP anchor")
+
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ingest_eyewitness.py")
+    proc = subprocess.run(["sh", script, "rustecdrone.ru"], capture_output=True, text=True)
+    blob = (proc.stdout or "") + (proc.stderr or "")
+    noisy = "command not found" in blob or "No such file" in blob
+    check(proc.returncode != 0 and "does not scan a domain" in blob and not noisy,
+          "sh ingest_eyewitness.py <domain> refuses the domain instead of executing the docstring"
+          + ("" if not noisy and "does not scan a domain" in blob else " :: " + blob[:400].replace("\n", " | ")))
+    help_proc = subprocess.run([sys.executable, script, "--help"], capture_output=True, text=True)
+    check(help_proc.returncode == 0 and "Requests.csv" in (help_proc.stdout or ""),
+          "--help still prints the usage notes")
 
     print()
     print("SMOKE " + ("OK" if ok else "FAILED"))

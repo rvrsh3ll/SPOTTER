@@ -698,6 +698,20 @@ def kill_switch_block(
     return ""
 
 
+def call_log_row(
+    tool: str, target: str, status: str, detail: str = "", via: str = "",
+) -> dict[str, Any]:
+    """One timestamped external call. No secrets and no response bodies."""
+    return {
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "tool": str(tool or "")[:40],
+        "target": str(target or "")[:300],
+        "status": str(status or "")[:32],
+        "detail": str(detail or "")[:240],
+        "via": str(via or "")[:80],
+    }
+
+
 def run_clone(
     url: str,
     job_dir: str | Path,
@@ -709,17 +723,46 @@ def run_clone(
 ) -> dict[str, Any]:
     """Execute HTTrack, analyze the tree, return a job result dict (no secrets)."""
     url = sanitize_url(url)
+    calls: list[dict[str, Any]] = []
+
+    def _log(tool: str, status: str, detail: str = "", via: str = "",
+             target: str | None = None) -> None:
+        calls.append(call_log_row(
+            tool, url if target is None else target, status, detail, via,
+        ))
+
+    def _done(payload: dict[str, Any]) -> dict[str, Any]:
+        out = dict(payload)
+        out["call_log"] = list(calls)
+        return out
+
+    def _beat(payload: dict[str, Any]) -> None:
+        if not progress_cb:
+            return
+        body = dict(payload)
+        body["call_log"] = list(calls)
+        try:
+            progress_cb(body)
+        except Exception:
+            pass
+
+    def _via(info: dict[str, Any] | None) -> str:
+        if not isinstance(info, dict):
+            return ""
+        return str(info.get("label") or info.get("via") or "")
+
     options = normalize_options(options)
     blocked = kill_switch_block(proxy if isinstance(proxy, dict) else None, options,
                                 kill_switch=kill_switch, opsec=opsec if isinstance(opsec, dict) else None)
     if blocked:
-        return {
+        _log("site-clone", "blocked", blocked, via="kill-switch")
+        return _done({
             "ok": False,
             "blocked": True,
             "error": blocked,
             "url": url,
             "options": {k: options[k] for k in DEFAULTS},
-        }
+        })
     job_dir = Path(job_dir)
     mirror = job_dir / "mirror"
     mirror.mkdir(parents=True, exist_ok=True)
@@ -737,30 +780,27 @@ def run_clone(
         # No live lookups happen, so the OPSEC DNS policy is not applied.
         if pre_populated:
             report, deobf_meta, warnings = _analyze_job(url, job_dir, mirror, options, progress_cb)
-            return {
+            return _done({
                 "ok": True, "url": url, "skipped_httrack": True,
                 "analysis": report, "deobfuscation": report.get("deobfuscation") or deobf_meta,
                 "ocr": report.get("ocr") or {},
                 "warnings": warnings,
                 "options": {k: options[k] for k in DEFAULTS},
-            }
-        return {"ok": False, "error": "httrack is not installed in this container", "url": url}
+            })
+        return _done({"ok": False, "error": "httrack is not installed in this container", "url": url})
 
     plan = plan_job_dns(url, job_dir, options, opsec, proxy)
     dns = public_dns(plan)
-    if progress_cb:
-        try:
-            progress_cb({"stage": "dns", "dns": dns})
-        except Exception:
-            pass
+    _beat({"stage": "dns", "dns": dns})
     if not plan.get("ok"):
-        return {
+        _log("dns", "failed", plan.get("error") or "OPSEC DNS cannot be routed", via=_via(dns))
+        return _done({
             "ok": False,
             "error": plan.get("error") or "OPSEC DNS cannot be routed",
             "url": url,
             "options": {k: options[k] for k in DEFAULTS},
             "dns": dns,
-        }
+        })
 
     # Under OPSEC, HTTP proxies go through proxychains (proxy_dns), not HTTrack
     # -P: bookworm's HTTrack 3.49.4 still resolves and dials HTTPS origins itself.
@@ -789,11 +829,12 @@ def run_clone(
                     "configured resolvers."
                 ) % (str(e)[:200],)
                 dns = public_dns(plan, preflight_ok=False, preflight_error=str(e)[:240])
-                return {
+                _log("dns", "failed", str(e)[:240], via=_via(dns), target=str(plan.get("host") or url))
+                return _done({
                     "ok": False, "error": err, "url": url,
                     "options": {k: options[k] for k in DEFAULTS},
                     "dns": dns,
-                }
+                })
 
         ok_pf, answers, pf_err = preflight_resolve(plan.get("host") or "", plan.get("prefix") or [], env=env)
         published, bogus_err = filter_preflight_answers(
@@ -804,39 +845,42 @@ def run_clone(
             # proxychains-ng 224.0.0.0/8 stubs are filtered out, not errors.
             dns = public_dns(plan, answers=published, preflight_ok=False,
                              preflight_error=bogus_err)
-            if progress_cb:
-                try:
-                    progress_cb({"stage": "dns", "dns": dns, "files": 0, "bytes": 0,
-                                 "elapsed": int(time.time() - started)})
-                except Exception:
-                    pass
-            return {
+            _log("dns-preflight", "failed", bogus_err, via=_via(dns),
+                 target=str(plan.get("host") or url))
+            _beat({"stage": "dns", "dns": dns, "files": 0, "bytes": 0,
+                   "elapsed": int(time.time() - started)})
+            return _done({
                 "ok": False, "error": bogus_err, "url": url,
                 "options": {k: options[k] for k in DEFAULTS},
                 "dns": dns, "warnings": [ua_warn] if ua_warn else [],
-            }
+            })
         dns = public_dns(plan, answers=published, preflight_ok=ok_pf, preflight_error=pf_err)
-        if progress_cb:
-            try:
-                progress_cb({"stage": "dns", "dns": dns, "files": 0, "bytes": 0,
-                             "elapsed": int(time.time() - started)})
-            except Exception:
-                pass
+        _log(
+            "dns-preflight",
+            "done" if ok_pf else "failed",
+            pf_err or (", ".join(published[:4]) if published else "no answers"),
+            via=_via(dns),
+            target=str(plan.get("host") or url),
+        )
+        _beat({"stage": "dns", "dns": dns, "files": 0, "bytes": 0,
+               "elapsed": int(time.time() - started)})
 
         # Only the proxychains path needs this. There, a SOCKS connect that
         # then sends nothing looks live to HTTrack, so -T never fires and the
         # mirror waits out --max-time. Direct clones keep HTTrack's own timeout.
         if plan.get("use_proxychains"):
-            if progress_cb:
-                try:
-                    progress_cb({"stage": "probe", "dns": dns, "files": 0, "bytes": 0,
-                                 "elapsed": int(time.time() - started)})
-                except Exception:
-                    pass
+            _beat({"stage": "probe", "dns": dns, "files": 0, "bytes": 0,
+                   "elapsed": int(time.time() - started)})
             probe_ok, probe_err = probe_origin(
                 url, list(plan.get("prefix") or []),
                 timeout=min(float(options["connect_timeout"]), 25.0),
                 env=env, via=str(plan.get("via") or ""),
+            )
+            _log(
+                "origin-probe",
+                "done" if probe_ok else "failed",
+                probe_err or "origin answered",
+                via=_via(dns) or str(plan.get("via") or ""),
             )
         else:
             probe_ok, probe_err = True, ""
@@ -844,13 +888,13 @@ def run_clone(
             warnings = [ua_warn] if ua_warn else []
             if pf_err:
                 warnings.append("DNS preflight: " + pf_err)
-            return {
+            return _done({
                 "ok": False, "error": probe_err, "url": url,
                 "options": {k: options[k] for k in DEFAULTS},
                 "dns": dns, "warnings": warnings,
                 "files": 0, "bytes": 0,
                 "elapsed_seconds": round(time.time() - started, 1),
-            }
+            })
 
         cmd = list(plan.get("prefix") or []) + argv
         try:
@@ -859,17 +903,19 @@ def run_clone(
                 env=env, start_new_session=True, bufsize=0,
             )
         except FileNotFoundError:
-            return {
+            _log("httrack", "failed", "httrack is not installed in this container", via=_via(dns))
+            return _done({
                 "ok": False, "error": "httrack is not installed in this container",
                 "url": url, "dns": dns,
-            }
+            })
 
         output_chunks: list[bytes] = []
         timed_out = False
+        _log("httrack", "running", "mirror started", via=_via(dns))
         try:
             timed_out = _wait_clone_process(
                 proc, mirror, options, started, progress_cb, output_chunks,
-                extra={"dns": dns},
+                extra={"dns": dns, "call_log": calls},
             )
         finally:
             try:
@@ -900,7 +946,9 @@ def run_clone(
                 warnings.append("HTTrack log: " + log_tail)
             elif log_tail and "Last log:" not in (err or ""):
                 warnings.append("HTTrack log: " + log_tail)
-        return {
+        ht_status = "done" if files > 0 and not err and not timed_out else "failed"
+        _log("httrack", ht_status, err or f"{files} files", via=_via(dns))
+        return _done({
             "ok": report.get("ok", False) and files > 0,
             "url": url,
             "options": {k: options[k] for k in DEFAULTS},
@@ -916,7 +964,7 @@ def run_clone(
             "dns": dns,
             "httrack_log_tail": log_tail or None,
             "error": err,
-        }
+        })
     finally:
         if stub_proc is not None:
             stop_stub(stub_proc, plan.get("stub"))

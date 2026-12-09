@@ -7,6 +7,10 @@ references, image EXIF, and text extracted from cloned documents.
 
 Secret-shaped values are redacted in the output. This script never prints a
 raw secret. It only reads files under the given tree; it does not fetch URLs.
+
+HTTrack's own local index, cookie jar, and the stamps it injects into mirrored
+pages (mirror comments, the content-type meta, the copier description) are not
+findings.
 """
 from __future__ import annotations
 
@@ -18,7 +22,7 @@ import sys
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Iterable
-from urllib.parse import urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse
 
 EMAIL_RE = re.compile(r"\b[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}\b", re.I)
 PHONE_RE = re.compile(r"(?<!\w)(?:\+?\d{1,3}[\s\-.]?)?(?:\(?\d{3}\)?[\s\-.]?)\d{3}[\s\-.]?\d{4}(?!\w)")
@@ -52,6 +56,28 @@ SKIP_DIR_NAMES = {"hts-cache", "hts-log.txt"}
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_FINDINGS = 5000
 MAX_EVIDENCE = 240
+
+# HTTrack writes these into the mirror. They describe the copier, not the target.
+_HTTRACK_ADDED_BLOCK = re.compile(
+    r"<!--\s*Added by HTTrack\s*-->\s*(?:<meta\b[^>]*?>\s*)?<!--\s*/Added by HTTrack\s*-->",
+    re.I,
+)
+_HTTRACK_MIRROR_COMMENT = re.compile(
+    r"<!--\s*Mirrored from\s+.+?\s+by HTTrack Website Copier\b.*?-->",
+    re.I | re.S,
+)
+_HTTRACK_COMMENT_RE = re.compile(
+    r"(?is)^(?:"
+    r"mirrored from\b.+\bby httrack website copier\b.*"
+    r"|/?added by httrack"
+    r"|mirror and index made by httrack\b.*"
+    r"|thanks for using httrack website copier!?"
+    r"|={3,}\s*(?:end prologue|start epilogue)\s*={3,}"
+    r")$"
+)
+_HTTRACK_CHARSET_META = re.compile(
+    r"(?i)^content-type\s*=\s*text/html\s*;\s*charset\s*="
+)
 
 
 def redact(value: str) -> str:
@@ -90,6 +116,145 @@ def _line_at(text: str, index: int) -> int:
 def _read_text(path: Path, limit: int = MAX_FILE_BYTES) -> str:
     raw = path.read_bytes()[:limit]
     return raw.decode("utf-8", errors="replace")
+
+
+def _one_line(text: str) -> str:
+    return re.sub(r"\s+", " ", text or "").strip()
+
+
+def strip_httrack_markup(text: str) -> str:
+    """Remove the comments and charset meta HTTrack injects into mirrored HTML."""
+    text = _HTTRACK_ADDED_BLOCK.sub("", text or "")
+    return _HTTRACK_MIRROR_COMMENT.sub("", text)
+
+
+def is_httrack_index_html(text: str) -> bool:
+    """True for HTTrack's generated 'Local index' page, not a mirrored document."""
+    head = (text or "")[:12000].lower()
+    if "httrack" not in head and "winhttrack" not in head:
+        return False
+    return (
+        "easy-to-use website mirror utility" in head
+        or "local index - httrack" in head
+        or "thanks for using httrack website copier" in head
+        or ("index of locally available sites" in head and "httrack website copier" in head)
+    )
+
+
+def is_httrack_cookie_file(path: Path) -> bool:
+    """True for HTTrack's Netscape cookie jar (mirror/cookies.txt)."""
+    if path.name.lower() != "cookies.txt":
+        return False
+    try:
+        head = path.read_text(encoding="utf-8", errors="replace")[:240]
+    except OSError:
+        return False
+    return "HTTrack Website Copier Cookie File" in head
+
+
+def _finding_blob(f: dict[str, Any]) -> str:
+    return _one_line("%s %s" % (f.get("value") or "", f.get("evidence") or ""))
+
+
+def _is_httrack_comment_finding(f: dict[str, Any]) -> bool:
+    if f.get("category") != "html_comment":
+        return False
+    # Match the value alone. Evidence repeats it, so a combined blob never
+    # ends where the stamp ends.
+    return bool(_HTTRACK_COMMENT_RE.match(_one_line(str(f.get("value") or ""))))
+
+
+def _is_httrack_meta_finding(f: dict[str, Any]) -> bool:
+    if f.get("category") != "meta":
+        return False
+    low = _finding_blob(f).lower()
+    return (
+        "httrack" in low
+        or "winhttrack" in low
+        or "easy-to-use website mirror utility" in low
+    )
+
+
+def _is_httrack_charset_meta(f: dict[str, Any]) -> bool:
+    if f.get("category") != "meta":
+        return False
+    return bool(_HTTRACK_CHARSET_META.match(_one_line(str(f.get("value") or ""))))
+
+
+def drop_httrack_findings(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop copier index rows, cookie-jar rows, and injected mirror stamps.
+
+    A stored report is filtered by the findings themselves, so a job that was
+    analyzed before this filter still stops showing HTTrack's own pages.
+    Real findings that share a mirrored page with a stamp are kept.
+    """
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for f in findings:
+        if isinstance(f, dict):
+            groups.setdefault(str(f.get("source_path") or ""), []).append(f)
+    drop_paths: set[str] = set()
+    injected_paths: set[str] = set()
+    for path, group in groups.items():
+        blob = "\n".join(_finding_blob(f).lower() for f in group)
+        index_page = (
+            "easy-to-use website mirror utility" in blob
+            or "thanks for using httrack" in blob
+            or "mirror and index made by httrack" in blob
+            or "local index - httrack" in blob
+            or ("index of locally available sites" in blob and "httrack" in blob)
+        )
+        if index_page and ("httrack" in blob or "winhttrack" in blob):
+            drop_paths.add(path)
+        base = path.replace("\\", "/").rsplit("/", 1)[-1].lower()
+        if base == "cookies.txt" and (
+            "httrack website copier cookie file" in blob or "netscape cookies" in blob
+        ):
+            drop_paths.add(path)
+        if any(
+            f.get("category") == "html_comment"
+            and re.match(r"(?i)/?added by httrack$", _one_line(str(f.get("value") or "")))
+            for f in group
+        ):
+            injected_paths.add(path)
+    kept: list[dict[str, Any]] = []
+    for f in findings:
+        if not isinstance(f, dict):
+            continue
+        path = str(f.get("source_path") or "")
+        if path in drop_paths:
+            continue
+        if _is_httrack_comment_finding(f) or _is_httrack_meta_finding(f):
+            continue
+        if path in injected_paths and _is_httrack_charset_meta(f):
+            continue
+        kept.append(f)
+    return kept
+
+
+def scrub_httrack_analysis(analysis: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Return analysis with HTTrack rows removed and counts rebuilt."""
+    if not isinstance(analysis, dict):
+        return analysis
+    raw = analysis.get("findings")
+    if not isinstance(raw, list) or not raw:
+        return analysis
+    kept = drop_httrack_findings(raw)
+    if len(kept) == len(raw):
+        return analysis
+    counts: dict[str, int] = {}
+    for f in kept:
+        if not isinstance(f, dict):
+            continue
+        cat = str(f.get("category") or "")
+        counts[cat] = counts.get(cat, 0) + 1
+    out = dict(analysis)
+    out["findings"] = kept
+    out["finding_count"] = len(kept)
+    out["summary"] = counts
+    out["high_or_critical"] = sum(
+        1 for f in kept if isinstance(f, dict) and f.get("severity") in {"high", "critical"}
+    )
+    return out
 
 
 class _PageParser(HTMLParser):
@@ -228,7 +393,9 @@ def _collect_secrets(text: str, source_path: str, findings: list[dict[str, Any]]
 def parse_html(path: Path, root: Path, findings: list[dict[str, Any]],
                tags: dict[str, Any] | None = None) -> None:
     rel = _safe_rel(root, path)
-    text = _read_text(path)
+    text = strip_httrack_markup(_read_text(path))
+    if is_httrack_index_html(text):
+        return
     p = _PageParser()
     try:
         p.feed(text)
@@ -392,10 +559,12 @@ def analyze_tree(
     for dirpath, dirnames, filenames in os.walk(root_p):
         dirnames[:] = [d for d in dirnames if d not in skip and not d.startswith(".")]
         for name in filenames:
-            if name.startswith(".") or name in {"hts-log.txt", "hts-cache.ndx", "hts-cache.dat", "manifest.json"}:
+            if name.startswith(".") or name.startswith("hts-") or name in {"manifest.json"}:
                 continue
             path = Path(dirpath) / name
             if not path.is_file():
+                continue
+            if is_httrack_cookie_file(path):
                 continue
             ext = path.suffix.lower()
             try:
@@ -425,7 +594,7 @@ def analyze_tree(
 
     seen: set[tuple[str, str, str]] = set()
     unique: list[dict[str, Any]] = []
-    for f in findings:
+    for f in drop_httrack_findings(findings):
         key = (f["category"], str(f.get("value") or "").lower(), f.get("source_path") or "")
         if key in seen:
             continue
@@ -488,6 +657,7 @@ def merge_reports(*reports: dict[str, Any], start_url: str = "") -> dict[str, An
                 break
             by[key] = len(findings)
             findings.append(f)
+    findings = drop_httrack_findings(findings)
     counts: dict[str, int] = {}
     for f in findings:
         counts[f["category"]] = counts.get(f["category"], 0) + 1
@@ -596,42 +766,149 @@ SOURCE_ROOTS = ("deobf", "ocr", "mirror")
 MAX_SOURCE_BYTES = 512 * 1024
 DEFAULT_SOURCE_CONTEXT = 20
 MAX_SOURCE_CONTEXT = 80
+# Preview rides the site-clone webhook as JSON. A larger body is the same
+# class of payload that already fails to parse in the dashboard for a big
+# status response, so the cap stays well under that.
+MAX_PREVIEW_BYTES = 96 * 1024
+MAX_LIST_ENTRIES = 2000
+MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024
+MAX_REL_CHARS = 1024
+
+# Raster types the dashboard may place in an <img>. SVG is text: it can
+# carry script, so it is never given an image content type.
+RASTER_MIME = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".ico": "image/x-icon",
+}
+TEXT_PREVIEW_EXTS = HTML_EXTS | JS_EXTS | CSS_EXTS | {
+    ".txt", ".md", ".csv", ".json", ".xml", ".svg", ".map",
+    ".yml", ".yaml", ".env", ".ini", ".cfg", ".log", ".webmanifest",
+}
+
+
+def _job_rel_parts(rel: str) -> list[str] | None:
+    """Split a job-relative path. None means the path is not allowed.
+
+    An empty list is the job root. Only mirror/, deobf/, and ocr/ are
+    visible below that. ``..``, absolute paths, and NULs are rejected.
+    """
+    rel = (rel or "").replace("\\", "/").strip()
+    if "\x00" in rel or "\n" in rel or "\r" in rel or len(rel) > MAX_REL_CHARS:
+        return None
+    if rel.startswith("~"):
+        return None
+    rel = rel.strip("/")
+    if not rel:
+        return []
+    parts: list[str] = []
+    for part in rel.split("/"):
+        if part in ("", "."):
+            continue
+        if part == ".." or part.startswith("/") or "\\" in part:
+            return None
+        parts.append(part)
+    if parts and parts[0] not in SOURCE_ROOTS:
+        return None
+    return parts
+
+
+def _blocked_clone_part(part: str, *, is_file: bool = False) -> bool:
+    """Hide HTTrack internals and deobfuscator scratch, not site files."""
+    if not part or part in {".", ".."}:
+        return True
+    if part in SKIP_DIR_NAMES or part == ".work":
+        return True
+    if part.startswith("hts-"):
+        return True
+    if is_file and part.endswith(".tmp"):
+        return True
+    return False
+
+
+def _walk_job_path(job_dir: str | Path, parts: list[str]) -> tuple[Path | None, str]:
+    """Walk ``parts`` under the job directory.
+
+    Returns ``(path, "ok")``, ``(None, "missing")``, or ``(None, "blocked")``.
+    A symlink anywhere on the path is blocked so it cannot leave the tree.
+    """
+    try:
+        root = Path(job_dir).resolve()
+    except OSError:
+        return None, "blocked"
+    cursor = root
+    for part in parts:
+        if _blocked_clone_part(part):
+            return None, "blocked"
+        nxt = cursor / part
+        try:
+            if nxt.is_symlink():
+                return None, "blocked"
+            if not nxt.exists():
+                return None, "missing"
+            resolved = nxt.resolve()
+            resolved.relative_to(root)
+        except (ValueError, OSError):
+            return None, "blocked"
+        cursor = nxt
+    return cursor, "ok"
 
 
 def resolve_job_source(job_dir: str | Path, rel: str) -> Path | None:
-    """Resolve a job-relative source path, or None if it is not readable.
+    """Resolve a job-relative source file, or None if it is not readable.
 
-    Only deobf/, ocr/, and mirror/ under the job directory are allowed.
-    Symlinks and parent-directory escapes are rejected.
+    Only files under deobf/, ocr/, and mirror/ are allowed. Symlinks,
+    parent-directory escapes, HTTrack cache files, unfinished ``*.tmp``
+    downloads, and HTTrack's cookie jar are rejected.
     """
-    rel = (rel or "").replace("\\", "/").strip()
-    if not rel or rel.startswith("/") or rel.startswith("~"):
+    parts = _job_rel_parts(rel)
+    if not parts:
         return None
-    parts = [p for p in Path(rel).parts if p not in ("", ".")]
-    if not parts or parts[0] not in SOURCE_ROOTS:
+    if any(_blocked_clone_part(p) for p in parts[:-1]):
         return None
-    if any(p == ".." or p.startswith("/") for p in parts):
+    if _blocked_clone_part(parts[-1], is_file=True):
         return None
-    root = Path(job_dir).resolve()
-    target = root.joinpath(*parts)
+    cursor, why = _walk_job_path(job_dir, parts)
+    if cursor is None or why != "ok":
+        return None
     try:
-        resolved = target.resolve()
-        resolved.relative_to(root)
-    except (ValueError, OSError):
-        return None
-    # Reject a symlink at the file or any directory on the way, so a planted
-    # link cannot walk out of the job tree.
-    cursor = root
-    for part in parts:
-        cursor = cursor / part
-        try:
-            if cursor.is_symlink():
-                return None
-        except OSError:
+        if not cursor.is_file() or cursor.is_symlink():
             return None
-    if not resolved.is_file() or resolved.is_symlink():
+    except OSError:
         return None
-    return resolved
+    if is_httrack_cookie_file(cursor):
+        return None
+    return cursor
+
+
+def _preview_kind(name: str) -> str:
+    ext = Path(name).suffix.lower()
+    if ext in RASTER_MIME:
+        return "image"
+    if ext in TEXT_PREVIEW_EXTS:
+        return "text"
+    return "file"
+
+
+def _looks_textual(raw: bytes) -> bool:
+    if not raw:
+        return False
+    sample = raw[:4096]
+    bad = 0
+    for b in sample:
+        if b in (9, 10, 13):
+            continue
+        if b < 32 or b == 127:
+            bad += 1
+    return bad / len(sample) < 0.10
+
+
+def _rel_out(parts: list[str]) -> str:
+    return "/".join(parts)
 
 
 def _focus_line(text: str, line: int, evidence: str) -> int:
@@ -725,6 +1002,193 @@ def source_snippet(
         "truncated": size > MAX_SOURCE_BYTES or end < len(lines) or start > 1,
     }
 
+
+def list_job_tree(job_dir: str | Path, rel: str = "") -> dict[str, Any]:
+    """List one folder of a clone job.
+
+    The job root lists mirror/, deobf/, and ocr/ when those directories
+    exist. It does not list status.json, proxychains.conf, logs, or the
+    deobfuscator queue. Never raises.
+    """
+    parts = _job_rel_parts(rel)
+    if parts is None:
+        return {"ok": False, "error": "path is not a clone folder"}
+    if any(_blocked_clone_part(p) for p in parts):
+        return {"ok": False, "error": "path is not a clone folder"}
+    root = Path(job_dir)
+    try:
+        if not root.is_dir():
+            return {"ok": False, "error": "unknown job"}
+    except OSError:
+        return {"ok": False, "error": "unknown job"}
+    if not parts:
+        entries = []
+        for name in SOURCE_ROOTS:
+            child = root / name
+            try:
+                if child.is_symlink() or not child.is_dir():
+                    continue
+            except OSError:
+                continue
+            entries.append({"name": name, "path": name, "kind": "dir"})
+        return {"ok": True, "path": "", "entries": entries, "truncated": False}
+
+    cursor, why = _walk_job_path(root, parts)
+    rel_out = _rel_out(parts)
+    if why == "missing":
+        return {"ok": True, "path": rel_out, "entries": [], "truncated": False, "missing": True}
+    if cursor is None or why != "ok":
+        return {"ok": False, "error": "path is not a clone folder"}
+    try:
+        if cursor.is_symlink() or not cursor.is_dir():
+            return {"ok": False, "error": "path is not a clone folder"}
+    except OSError:
+        return {"ok": False, "error": "path is not a clone folder"}
+
+    try:
+        with os.scandir(cursor) as scan:
+            rows = list(scan)
+    except OSError:
+        return {"ok": False, "error": "could not read folder"}
+
+    entries: list[dict[str, Any]] = []
+    for ent in rows:
+        name = ent.name
+        if _blocked_clone_part(name):
+            continue
+        try:
+            if ent.is_symlink():
+                continue
+            is_dir = ent.is_dir(follow_symlinks=False)
+            is_file = ent.is_file(follow_symlinks=False)
+        except OSError:
+            continue
+        if is_file and name.endswith(".tmp"):
+            continue
+        child_rel = rel_out + "/" + name
+        if is_dir:
+            entries.append({"name": name, "path": child_rel, "kind": "dir"})
+            continue
+        if not is_file:
+            continue
+        if is_httrack_cookie_file(Path(ent.path)):
+            continue
+        try:
+            size = ent.stat(follow_symlinks=False).st_size
+        except OSError:
+            continue
+        entries.append({
+            "name": name,
+            "path": child_rel,
+            "kind": "file",
+            "size": size,
+            "preview": _preview_kind(name),
+        })
+    entries.sort(key=lambda e: (e.get("kind") != "dir", str(e.get("name") or "").casefold()))
+    truncated = len(entries) > MAX_LIST_ENTRIES
+    return {
+        "ok": True,
+        "path": rel_out,
+        "entries": entries[:MAX_LIST_ENTRIES],
+        "truncated": truncated,
+    }
+
+
+def preview_job_file(job_dir: str | Path, rel: str) -> dict[str, Any]:
+    """Return a browser preview of one clone file. Never raises.
+
+    Text is secret-scrubbed and capped. Image files are described, not
+    inlined: the dashboard loads the bytes from the download route.
+    """
+    path = resolve_job_source(job_dir, rel)
+    if path is None:
+        return {"ok": False, "error": "path is not a readable clone file"}
+    parts = _job_rel_parts(rel) or []
+    rel_out = _rel_out(parts)
+    try:
+        size = path.stat().st_size
+    except OSError as e:
+        return {"ok": False, "error": "could not read file: %s" % type(e).__name__}
+    kind = _preview_kind(path.name)
+    if kind == "image":
+        return {
+            "ok": True,
+            "path": rel_out,
+            "kind": "image",
+            "size": size,
+            "mime": RASTER_MIME.get(path.suffix.lower()),
+        }
+    try:
+        raw = path.read_bytes()[: MAX_PREVIEW_BYTES + 1]
+    except OSError as e:
+        return {"ok": False, "error": "could not read file: %s" % type(e).__name__}
+    textual = kind == "text" or (kind == "file" and b"\x00" not in raw[:4096] and _looks_textual(raw[:4096]))
+    if not textual:
+        return {"ok": True, "path": rel_out, "kind": "file", "size": size}
+    text = raw[:MAX_PREVIEW_BYTES].decode("utf-8", errors="replace")
+    return {
+        "ok": True,
+        "path": rel_out,
+        "kind": "text",
+        "size": size,
+        "text": scrub(text),
+        "truncated": size > MAX_PREVIEW_BYTES,
+    }
+
+
+def _content_disposition(filename: str, *, inline: bool) -> str:
+    name = Path(filename or "").name.replace("\r", "").replace("\n", "").replace("\x00", "")
+    name = name.replace('"', "").replace("\\", "_")[:180]
+    if not name or name in {".", ".."}:
+        name = "download"
+    ascii_name = name.encode("ascii", "replace").decode("ascii").replace("?", "_")
+    if not ascii_name.strip("._"):
+        ascii_name = "download"
+    kind = "inline" if inline else "attachment"
+    return "%s; filename=\"%s\"; filename*=UTF-8''%s" % (kind, ascii_name, quote(name))
+
+
+def open_clone_download(job_dir: str | Path, rel: str, *, download: bool) -> dict[str, Any]:
+    """Decide how a clone file may be sent to the browser.
+
+    Inline responses are raster images only. HTML, SVG, and scripts are
+    not given an active content type. When ``ok`` is true, ``path`` is the
+    filesystem path to stream unchanged (the stored file, not the scrubbed
+    preview). Never raises.
+    """
+    try:
+        path = resolve_job_source(job_dir, rel)
+        if path is None:
+            return {"ok": False, "status": 404, "error": "path is not a readable clone file"}
+        size = path.stat().st_size
+    except OSError:
+        return {"ok": False, "status": 404, "error": "path is not a readable clone file"}
+    if size > MAX_DOWNLOAD_BYTES:
+        return {"ok": False, "status": 413, "error": "file is too large to download here"}
+    if download:
+        return {
+            "ok": True,
+            "status": 200,
+            "path": path,
+            "size": size,
+            "content_type": "application/octet-stream",
+            "disposition": _content_disposition(path.name, inline=False),
+        }
+    mime = RASTER_MIME.get(path.suffix.lower())
+    if not mime:
+        return {
+            "ok": False,
+            "status": 415,
+            "error": "inline preview is only available for images",
+        }
+    return {
+        "ok": True,
+        "status": 200,
+        "path": path,
+        "size": size,
+        "content_type": mime,
+        "disposition": _content_disposition(path.name, inline=True),
+    }
 
 
 def main() -> int:

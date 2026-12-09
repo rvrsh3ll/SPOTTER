@@ -10,7 +10,8 @@
  * Security Analysis hides its organization menu until a campaign has two.
  * "All organizations" sends no focus_domains. One organization overlays the
  * identity fields and names its domains. An organization with no domain does
- * not start a run.
+ * not start a run. Each Attack Path Analysis card collapses from its header,
+ * and a repaint keeps that choice.
  *
  *   node scripts/smoke_frontend_analysis_scope.js
  *
@@ -253,6 +254,52 @@ const TWO = {
   ok(blocked.some(m => /no domain/i.test(m)),
      'the operator is told to add a domain first', blocked.join(' | '));
   ok(d.getElementById('an-run').disabled === false, 'Run Analysis stays enabled after that refusal');
+
+  section('an attack path analysis card collapses from its header');
+  w.localStorage.setItem('s.analyses', JSON.stringify([
+    { id: 'run-new', campaignId: 'camp-1', campaignName: 'Smoke', timestamp: '2026-12-09T12:00:00.000Z',
+      individualsCount: 3, summary: 'newest write-up', scenarios: [], targets: [] },
+    { id: 'run-old', campaignId: 'camp-1', campaignName: 'Smoke', timestamp: '2026-12-01T12:00:00.000Z',
+      individualsCount: 1, summary: 'older write-up', scenarios: [], targets: [] },
+  ]));
+  w.renderAnalysisList();
+  const cards = [...d.querySelectorAll('#analysis-list .an-card')];
+  ok(cards.length === 2, 'two runs render as two attack path cards', String(cards.length));
+  ok(cards.every(c => !c.classList.contains('is-collapsed') && c.querySelector('.an-body') && !c.querySelector('.an-body').hidden),
+     'cards start expanded');
+  const older = d.getElementById('ancard-run-old');
+  const newer = d.getElementById('ancard-run-new');
+  const fold = older.querySelector('.an-fold');
+  const exp = older.querySelector('.an-exp-btn');
+  ok(!!fold && fold.getAttribute('aria-expanded') === 'true', 'the header is the expand control');
+  ok(fold.contains(older.querySelector('.an-title')) && fold.contains(older.querySelector('.an-meta')),
+     'the title and the meta line are inside the collapse control');
+  ok(!!exp && !exp.closest('.an-fold'), 'export stays outside the collapse control');
+  older.querySelector('.an-title').click();
+  ok(older.classList.contains('is-collapsed') && older.querySelector('.an-body').hidden
+     && fold.getAttribute('aria-expanded') === 'false',
+     'clicking the title hides that card\'s write-up');
+  ok(!newer.classList.contains('is-collapsed') && !newer.querySelector('.an-body').hidden,
+     'the other card stays open');
+  exp.click();
+  ok(older.classList.contains('is-collapsed') && older.querySelector('.an-body').hidden,
+     'export does not expand a collapsed card');
+  newer.querySelector('.an-exp-btn').click();
+  ok(!newer.classList.contains('is-collapsed'), 'export does not collapse an open card');
+  w.renderAnalysisList();
+  const older2 = d.getElementById('ancard-run-old');
+  const newer2 = d.getElementById('ancard-run-new');
+  ok(older2.classList.contains('is-collapsed') && older2.querySelector('.an-body').hidden
+     && older2.querySelector('.an-fold').getAttribute('aria-expanded') === 'false',
+     'a repaint keeps the collapsed card closed');
+  ok(!newer2.classList.contains('is-collapsed') && !newer2.querySelector('.an-body').hidden,
+     'a repaint keeps the other card open');
+  ok(/older write-up/.test(older2.querySelector('.an-body').textContent),
+     'the collapsed write-up is still in the card');
+  older2.querySelector('.an-fold').click();
+  ok(!older2.classList.contains('is-collapsed') && !older2.querySelector('.an-body').hidden
+     && older2.querySelector('.an-fold').getAttribute('aria-expanded') === 'true',
+     'clicking the header again expands the card');
 
   console.log(`\n${failures ? 'FAILED' : 'PASSED'}: ${checks - failures}/${checks} checks`);
   process.exit(failures ? 1 : 0);

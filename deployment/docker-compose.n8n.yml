@@ -60,6 +60,8 @@ services:
       FLOWSINT_API_URL: ${FLOWSINT_API_URL:-http://flowsint-api-prod:5001}
       SITE_CLONE_API_URL: ${SITE_CLONE_API_URL:-http://site-clone-api:7052}
       SITE_CLONE_DATA: ${SITE_CLONE_DATA:-/data/clones}
+      EYEWITNESS_API_URL: ${EYEWITNESS_API_URL:-http://eyewitness-api:7053}
+      EYEWITNESS_DATA: ${EYEWITNESS_DATA:-/data/eyewitness}
       FLOWSINT_API_KEY: ${FLOWSINT_API_KEY}
       FLOWSINT_SKETCH_ID: ${FLOWSINT_SKETCH_ID}
       # --- Cobalt Strike ---
@@ -389,10 +391,12 @@ services:
       SPOTTER_PROXY_URL: ${SPOTTER_PROXY_URL:-}
       HTTP_PROXY: ${SPOTTER_PROXY_URL:-}
       HTTPS_PROXY: ${SPOTTER_PROXY_URL:-}
-      NO_PROXY: "site-clone-api,flowsint-api,flowsint-api-prod,flowsint-neo4j-prod,vllm,llm-gateway,maigret-api,linkedin-api,ssh-tunnel-api,spotter-auth,n8n,spotter-ui,spotter-caddy,titus-api,translate-api,127.0.0.1,localhost,.flowsint_net"
+      NO_PROXY: "site-clone-api,eyewitness-api,flowsint-api,flowsint-api-prod,flowsint-neo4j-prod,vllm,llm-gateway,maigret-api,linkedin-api,ssh-tunnel-api,spotter-auth,n8n,spotter-ui,spotter-caddy,titus-api,translate-api,127.0.0.1,localhost,.flowsint_net"
       FLOWSINT_API_URL: ${FLOWSINT_API_URL:-http://flowsint-api-prod:5001}
       SITE_CLONE_API_URL: ${SITE_CLONE_API_URL:-http://site-clone-api:7052}
       SITE_CLONE_DATA: ${SITE_CLONE_DATA:-/data/clones}
+      EYEWITNESS_API_URL: ${EYEWITNESS_API_URL:-http://eyewitness-api:7053}
+      EYEWITNESS_DATA: ${EYEWITNESS_DATA:-/data/eyewitness}
       FLOWSINT_API_KEY: ${FLOWSINT_API_KEY}
       FLOWSINT_SKETCH_ID: ${FLOWSINT_SKETCH_ID}
       NEO4J_HTTP_URL: ${NEO4J_HTTP_URL:-http://flowsint-neo4j-prod:7474}
@@ -732,6 +736,10 @@ services:
       # (docker-compose.flowsint.yml). The runner never writes here.
       # Absolute override only (SITE_CLONE_HOST_DIR).
       - ${SITE_CLONE_HOST_DIR:-${SPOTTER_HOME}/data/clones}:/data/clones:ro
+      # Read-only: WF36 imports a finished EyeWitness directory (Requests.csv +
+      # screens/) into the campaign sketch. Same host path as eyewitness-api.
+      # Absolute override only (EYEWITNESS_HOST_DIR).
+      - ${EYEWITNESS_HOST_DIR:-${SPOTTER_HOME}/data/eyewitness}:/data/eyewitness:ro
       # Read-WRITE: WF06's "Parse EyeWitness" node copies web screenshots here, in a
       # per-campaign subdir (/data/screenshots/<sketch_id>/). An ABSOLUTE host path,
       # not "../screenshots" — this container and spotter-ui (docker-compose.frontend.yml)

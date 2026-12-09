@@ -27,6 +27,7 @@ SPOTTER is a self-hosted OSINT and red-team reconnaissance platform for authoriz
 ## Secrets and data
 
 - `.env` contains configuration. Credentials belong in encrypted local SOPS tiers, managed with `scripts/spotter_secret.py`.
+- `SPOTTER_OPERATOR_STATE_KEY` (machine tier) seals each operator's Open WebUI token and Prompt-tab transcripts in `auth.db`. Do not store that token in `localStorage`. Regenerating the key makes those rows unreadable. It does not lock login or the graph. A transcript is per operator and per campaign and is not part of campaign share. Without the key, auth refuses to store either value and the browser keeps the token for the tab only.
 - `.sops.yaml` and all `secrets/` contents are install-local, gitignored, and must not be added to Git. A fresh install creates its own age identity and recipient configuration.
 - Never inspect, expose, upload, or publish client engagement data, local credentials, database state, screenshots, ingest staging, or tunnel keys unless explicitly asked and appropriate for the task.
 - Do not delete runtime or client-data directories as general cleanup. Verify generated/unneeded status and preserve local copies when excluding files from the public repository.

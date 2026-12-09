@@ -295,6 +295,101 @@ ok(all("***" in f["value"] for f in by.get("js_secret", [])),
 ok(report["finding_count"] == len(report["findings"]), "count matches list")
 
 
+section("HTTrack boilerplate is not a finding")
+ht = Path(tempfile.mkdtemp(prefix="spotter-httrack-noise-"))
+(ht / "index.html").write_text(
+    "<html><head>"
+    "<meta name=\"description\" content=\"HTTrack is an easy-to-use website mirror utility. "
+    "It allows you to download a World Wide website from the Internet to a local directory.\">"
+    "<meta name=\"keywords\" content=\"httrack, winhttrack, offline browser\">"
+    "<meta name=\"generator\" content=\"HTTrack Website Copier/3.x\">"
+    "<title>Local index - HTTrack Website Copier</title>"
+    "</head><body>"
+    "<!-- Mirror and index made by HTTrack Website Copier/3.49-4 [XR&amp;CO'2014] -->"
+    "<!-- Thanks for using HTTrack Website Copier! -->"
+    "<a href=\"example.com/index.html\">example.com</a>"
+    "</body></html>",
+    encoding="utf-8",
+)
+(ht / "cookies.txt").write_text(
+    "# HTTrack Website Copier Cookie File\n"
+    "# This file format is compatible with Netscape cookies\n"
+    "example.com\tTRUE\t/\tFALSE\t1999999999\tSID\tnot-a-secret\n",
+    encoding="utf-8",
+)
+page = ht / "example.com" / "index.html"
+page.parent.mkdir()
+page.write_text(
+    "<!DOCTYPE html>\n"
+    "<!-- Mirrored from example.com/ by HTTrack Website Copier/3.x [XR&CO'2014], Mon, 16 Nov 2026 21:54:22 GMT -->\n"
+    "<!-- Added by HTTrack --><meta http-equiv=\"content-type\" content=\"text/html;charset=UTF-8\" /><!-- /Added by HTTrack -->\n"
+    "<html><head>\n"
+    "<meta name=\"generator\" content=\"WordPress 6.4.2\">\n"
+    "<meta name=\"description\" content=\"Acme builds turbines\">\n"
+    "</head><body>\n"
+    "<!-- keep this staging note for ops -->\n"
+    "<p>info@example.com</p>\n"
+    "</body></html>\n",
+    encoding="utf-8",
+)
+ht_report = an.analyze_tree(ht, "https://example.com/")
+ht_blob = json.dumps(ht_report["findings"]).lower()
+ok("httrack" not in ht_blob and "winhttrack" not in ht_blob and "website mirror utility" not in ht_blob,
+   "copier index and mirror stamps are absent", ht_blob[:400])
+ok("1999999999" not in ht_blob and "cookies.txt" not in ht_blob,
+   "cookie jar is not a phone or a document")
+ok(any(f["category"] == "meta" and "wordpress" in f["value"].lower() for f in ht_report["findings"]),
+   "real generator meta stays")
+ok(any(f["category"] == "meta" and "acme builds turbines" in f["value"].lower() for f in ht_report["findings"]),
+   "real description meta stays")
+ok(any(f["category"] == "html_comment" and "staging" in f["value"].lower() for f in ht_report["findings"]),
+   "real HTML comment stays")
+ok(any(f["value"] == "info@example.com" for f in ht_report["findings"]),
+   "real email stays")
+ok(not any(f["category"] == "meta" and f["value"].lower().startswith("content-type=")
+           for f in ht_report["findings"]),
+   "injected charset meta is not a finding")
+stored = [
+    {"category": "meta", "severity": "low", "source_path": "index.html",
+     "value": "description=HTTrack is an easy-to-use website mirror utility. It allows you to download a World Wide website",
+     "evidence": "HTTrack is an easy-to-use website mirror utility"},
+    {"category": "link", "severity": "info", "source_path": "index.html",
+     "value": "example.com/index.html", "evidence": "example.com/index.html"},
+    {"category": "html_comment", "severity": "info", "source_path": "example.com/index.html",
+     "value": "Added by HTTrack", "evidence": "Added by HTTrack"},
+    {"category": "html_comment", "severity": "info", "source_path": "example.com/index.html",
+     "value": "Mirrored from example.com/ by HTTrack Website Copier/3.x [XR&CO'2014], Mon, 16 Nov 2026 21:54:22 GMT",
+     "evidence": "Mirrored from example.com/ by HTTrack Website Copier/3.x"},
+    {"category": "meta", "severity": "info", "source_path": "example.com/index.html",
+     "value": "content-type=text/html;charset=UTF-8", "evidence": "text/html;charset=UTF-8"},
+    {"category": "email", "severity": "medium", "source_path": "example.com/index.html",
+     "value": "info@example.com", "evidence": "info@example.com"},
+    {"category": "document", "severity": "info", "source_path": "cookies.txt",
+     "value": "cookies.txt", "evidence": "# HTTrack Website Copier Cookie File Netscape cookies"},
+    {"category": "phone", "severity": "low", "source_path": "cookies.txt",
+     "value": "1999999999", "evidence": "TRUE / FALSE 1999999999"},
+]
+kept = an.drop_httrack_findings(stored)
+ok(len(kept) == 1 and kept[0]["value"] == "info@example.com",
+   "stored report keeps only the real email", [(f["category"], f["value"][:60]) for f in kept])
+scrubbed = an.scrub_httrack_analysis({"ok": True, "findings": stored, "finding_count": len(stored),
+                                      "summary": {"meta": 2}})
+ok(scrubbed["finding_count"] == 1 and scrubbed["summary"] == {"email": 1},
+   "scrub rebuilds the summary", scrubbed["summary"])
+import site_rag  # noqa: E402
+rag_job = Path(tempfile.mkdtemp(prefix="spotter-httrack-rag-"))
+shutil.copytree(ht, rag_job / "mirror")
+harvested_ht = site_rag.pages_from_clone_tree(rag_job, start_url="https://example.com/")
+ht_paths = [p.get("source_path") or "" for p in harvested_ht["pages"]]
+ht_text = " ".join(p.get("text") or "" for p in harvested_ht["pages"]).lower()
+ok("index.html" not in ht_paths and "cookies.txt" not in ht_paths,
+   "Prompt harvest skips the copier index and cookie jar", ht_paths)
+ok("httrack" not in ht_text and "website mirror utility" not in ht_text,
+   "Prompt harvest does not contain the copier description", ht_text[:240])
+ok(any(p.endswith("example.com/index.html") for p in ht_paths),
+   "Prompt harvest keeps the mirrored page", ht_paths)
+
+
 section("analyze does not fetch")
 # Guarantee the analyzer never opens a network socket by pointing at a local tree only.
 ok((FIX / "index.html").is_file(), "fixture is local")
@@ -853,6 +948,11 @@ try:
        "job warnings record the UA substitution", warns)
     ok(result.get("httrack_log_tail") and "User-agent length too long" in result["httrack_log_tail"],
        "httrack_log_tail is returned on the job", result.get("httrack_log_tail"))
+    _fail_log = result.get("call_log") or []
+    ok(any(r.get("tool") == "dns-preflight" and r.get("ts") for r in _fail_log),
+       "run_clone logs the DNS preflight with a timestamp", _fail_log)
+    ok(any(r.get("tool") == "httrack" and r.get("status") == "failed" and r.get("ts") for r in _fail_log),
+       "run_clone logs the HTTrack attempt with a timestamp", _fail_log)
 
     # Second job: fake httrack writes a file and records -F
     cap = tmp / "argv.txt"
@@ -884,6 +984,10 @@ try:
            for w in (result2.get("warnings") or [])),
        "successful job still warns about the UA substitution",
        result2.get("warnings"))
+    _ok_log = result2.get("call_log") or []
+    ok(any(r.get("tool") == "httrack" and r.get("status") == "done" and r.get("ts")
+           for r in _ok_log),
+       "a finished clone logs HTTrack as done", _ok_log)
 finally:
     site_clone.shutil.which = orig_which
     os.environ["PATH"] = old_path
@@ -1399,6 +1503,193 @@ ok(_ks_result.get("error") == "Kill switch is on and no proxy is established",
    "run_clone names the refusal", _ks_result.get("error"))
 ok(not _ks_job.exists(), "run_clone returns before creating the job directory")
 shutil.rmtree(_ks_job.parent, ignore_errors=True)
+
+section("clone file browser")
+import re as _re
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+tree = Path(tempfile.mkdtemp(prefix="spotter-files-"))
+try:
+    job = tree / "camp1" / "job1"
+    mirror = job / "mirror"
+    (mirror / ".well-known").mkdir(parents=True)
+    secret = "abcdefghijkl"
+    (mirror / "note.html").write_text(
+        "<script>alert(1)</script>\napi_key = '%s'\n" % secret, encoding="utf-8")
+    (mirror / ".well-known" / "security.txt").write_text("Contact: sec@example.com\n", encoding="utf-8")
+    (mirror / "pic.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"png-bytes")
+    (mirror / "blob.bin").write_bytes(b"bin\x00data")
+    (mirror / "plain").write_text("hello from a nameless file\n", encoding="utf-8")
+    (mirror / "fade.gif.tmp").write_bytes(b"partial")
+    (mirror / "cookies.txt").write_text(
+        "# HTTrack Website Copier Cookie File\n", encoding="utf-8")
+    (mirror / "hts-cache").mkdir()
+    (mirror / "hts-cache" / "secret.html").write_text("nope", encoding="utf-8")
+    (mirror / "escape.html").symlink_to("/etc/passwd")
+    (job / "deobf" / ".work").mkdir(parents=True)
+    (job / "deobf" / ".work" / "scratch.js").write_text("secret", encoding="utf-8")
+    (job / "deobf" / "app.js").write_text("const n = 1;\n", encoding="utf-8")
+    (job / "ocr").mkdir()
+    (job / "ocr" / "page.txt").write_text("ocr text\n", encoding="utf-8")
+    (job / "status.json").write_text("{}", encoding="utf-8")
+    (job / "proxychains.conf").write_text("socks5 10.0.0.8 1080\n", encoding="utf-8")
+
+    root_list = an.list_job_tree(job, "")
+    root_names = [e["name"] for e in root_list["entries"]]
+    ok(root_list["ok"] and root_names == ["deobf", "ocr", "mirror"],
+       "job root lists only the three clone trees", root_names)
+    ok("status.json" not in root_names and "proxychains.conf" not in root_names,
+       "job root hides status and proxy config")
+
+    listed = an.list_job_tree(job, "mirror")
+    names = [e["name"] for e in listed["entries"]]
+    ok(listed["ok"] and "note.html" in names and ".well-known" in names and "pic.png" in names,
+       "mirror listing includes site files", names)
+    ok("cookies.txt" not in names and "hts-cache" not in names and "fade.gif.tmp" not in names
+       and "escape.html" not in names,
+       "mirror listing hides the cookie jar, cache, unfinished downloads, and symlinks", names)
+    dirs = [e["name"] for e in listed["entries"] if e["kind"] == "dir"]
+    files = [e["name"] for e in listed["entries"] if e["kind"] == "file"]
+    ok(dirs == [".well-known"] and files[0] != ".well-known",
+       "directories are listed before files", listed["entries"])
+    well = an.list_job_tree(job, "mirror/.well-known")
+    ok(well["ok"] and any(e["name"] == "security.txt" for e in well["entries"]),
+       "dot-directories that are site content stay visible", well)
+    ok(an.list_job_tree(job, "mirror/../status.json")["ok"] is False,
+       "parent-directory listing is rejected")
+    ok(an.list_job_tree(job, "mirror/hts-cache")["ok"] is False,
+       "HTTrack cache is not a browsable folder")
+    deob_names = [e["name"] for e in an.list_job_tree(job, "deobf")["entries"]]
+    ok(deob_names == ["app.js"], "deobfuscator scratch is hidden", deob_names)
+    ok(an.list_job_tree(job, "ocr")["entries"][0]["name"] == "page.txt",
+       "OCR text is listed")
+    missing = an.list_job_tree(job / "nope", "mirror")
+    ok(missing["ok"] is False and missing["error"] == "unknown job",
+       "a missing job is not an empty folder", missing)
+
+    preview = an.preview_job_file(job, "mirror/note.html")
+    ok(preview["ok"] and preview["kind"] == "text" and "<script>alert(1)</script>" in preview["text"],
+       "HTML preview is text and keeps markup as text", preview.get("text"))
+    ok(secret not in preview["text"] and "***" in preview["text"],
+       "HTML preview masks secret-shaped strings", preview.get("text"))
+    image = an.preview_job_file(job, "mirror/pic.png")
+    ok(image["ok"] and image["kind"] == "image" and "text" not in image
+       and b"png-bytes" not in json.dumps(image).encode(),
+       "image preview does not inline the file bytes", image)
+    sniffed = an.preview_job_file(job, "mirror/plain")
+    ok(sniffed["ok"] and sniffed["kind"] == "text" and "nameless" in sniffed["text"],
+       "an extensionless text file can be previewed", sniffed)
+    binary = an.preview_job_file(job, "mirror/blob.bin")
+    ok(binary["ok"] and binary["kind"] == "file" and "text" not in binary,
+       "a binary file has no text preview", binary)
+    ok(an.preview_job_file(job, "mirror/cookies.txt")["ok"] is False,
+       "the cookie jar cannot be previewed")
+    ok(an.preview_job_file(job, "proxychains.conf")["ok"] is False,
+       "proxy config cannot be previewed")
+
+    inline_html = an.open_clone_download(job, "mirror/note.html", download=False)
+    ok(inline_html["ok"] is False and inline_html["status"] == 415,
+       "HTML is not served inline", inline_html)
+    inline_svg = an.open_clone_download(job, "mirror/pic.svg", download=False)
+    (mirror / "pic.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>", encoding="utf-8")
+    inline_svg = an.open_clone_download(job, "mirror/pic.svg", download=False)
+    ok(inline_svg["status"] == 415, "SVG is not served as an image", inline_svg)
+    attached = an.open_clone_download(job, "mirror/note.html", download=True)
+    ok(attached["ok"] and attached["content_type"] == "application/octet-stream"
+       and attached["disposition"].startswith("attachment;"),
+       "download is an octet-stream attachment", attached)
+    ok(secret not in attached["disposition"], "download filename is not the file body")
+    inline_png = an.open_clone_download(job, "mirror/pic.png", download=False)
+    ok(inline_png["ok"] and inline_png["content_type"] == "image/png"
+       and inline_png["disposition"].startswith("inline;"),
+       "a PNG may be previewed inline", inline_png)
+    ok(an.open_clone_download(job, "mirror/%2e%2e/status.json", download=True)["status"] == 404
+       or an.open_clone_download(job, "mirror/../../status.json", download=True)["status"] == 404,
+       "encoded or plain parent escapes are not downloadable")
+
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "site_clone_http_app", REPO / "site-clone-api" / "app.py")
+    clone_app = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(clone_app)
+    clone_app.DATA = tree
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), clone_app.Handler)
+    port = httpd.server_address[1]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+
+    def _get(url, data=None):
+        req = urllib.request.Request(url, data=data, method="POST" if data is not None else "GET")
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+
+        def _headers(message):
+            return {k.lower(): v for k, v in message.items()}
+
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, _headers(resp.headers), resp.read()
+        except urllib.error.HTTPError as err:
+            return err.code, _headers(err.headers), err.read()
+
+    try:
+        base = "http://127.0.0.1:%d" % port
+        code, _hdr, body = _get(
+            base + "/jobs/job1/files",
+            json.dumps({"campaign_id": "camp1", "path": "mirror"}).encode(),
+        )
+        payload = json.loads(body.decode())
+        got = [e["name"] for e in payload.get("entries") or []]
+        ok(code == 200 and "note.html" in got and "cookies.txt" not in got and "hts-cache" not in got,
+           "POST /files lists the mirror and hides HTTrack internals", got)
+        code, hdr, body = _get(base + "/raw/camp1/job1/mirror/note.html?dl=1")
+        ok(code == 200 and "application/octet-stream" in hdr.get("content-type", "")
+           and "attachment" in hdr.get("content-disposition", "").lower()
+           and secret.encode() in body and b"<script>alert(1)</script>" in body,
+           "download streams the stored HTML, including bytes the preview masks",
+           (code, hdr.get("content-type"), body[:80]))
+        ok("nosniff" in hdr.get("x-content-type-options", "").lower(),
+           "download responses opt out of MIME sniffing", hdr.get("x-content-type-options"))
+        code, hdr, body = _get(base + "/raw/camp1/job1/mirror/note.html")
+        ok(code == 415 and b"inline preview" in body and secret.encode() not in body,
+           "inline HTML is refused and the body is not sent", (code, body[:120]))
+        code, hdr, body = _get(base + "/raw/camp1/job1/mirror/pic.png")
+        ok(code == 200 and hdr.get("content-type", "").startswith("image/png")
+           and body.startswith(b"\x89PNG"),
+           "inline PNG is an image response", (code, hdr.get("content-type")))
+        code, _hdr, body = _get(base + "/raw/camp1/job1/mirror/%2e%2e/status.json?dl=1")
+        ok(code == 404, "a percent-encoded parent segment is not a file", (code, body[:80]))
+        code, _hdr, body = _get(base + "/raw/camp1/job1/status.json?dl=1")
+        ok(code == 404 and b"{}" not in body, "status.json is not downloadable", (code, body[:80]))
+        code, _hdr, body = _get(base + "/raw/camp1/job1/proxychains.conf?dl=1")
+        ok(code == 404 and b"socks5" not in body, "proxychains.conf is not downloadable", (code, body[:80]))
+        code, _hdr, _body = _get(base + "/raw/camp1/job1/mirror/cookies.txt?dl=1")
+        ok(code == 404, "the HTTrack cookie jar is not downloadable")
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+finally:
+    shutil.rmtree(tree, ignore_errors=True)
+
+nginx = (REPO / "frontend" / "nginx.conf").read_text(encoding="utf-8")
+block = _re.search(r"\n        location /clone-files/ \{.*?\n        \}", nginx, _re.S)
+ok(block is not None, "nginx proxies /clone-files/")
+if block:
+    text = block.group(0)
+    ok("auth_request off" not in text, "clone file downloads stay behind the session")
+    ok("site-clone-api:7052" in text and "/raw/$1" in text,
+       "clone downloads are streamed from the clone API", text)
+
+wf = json.loads((REPO / "n8n-workflows" / "32-site-clone.json").read_text(encoding="utf-8"))
+wf_code = next(n["parameters"]["pythonCode"] for n in wf["nodes"] if n["name"] == "Run Site Clone")
+ok('action == "files"' in wf_code and '"/jobs/%s/%s"' in wf_code and 'route = "preview"' in wf_code,
+   "workflow 32 forwards list and preview to the clone API")
+wrapped = "def _n8n():\n" + "\n".join("    " + line for line in wf_code.splitlines()) + "\n"
+compile(wrapped, "wf32", "exec")
+ok(True, "workflow 32 python still compiles inside the n8n wrapper")
 
 print(("\nPASSED" if not fails else "\nFAILED") + f": {checks - fails}/{checks} checks")
 sys.exit(1 if fails else 0)

@@ -23,6 +23,7 @@ from urllib.parse import urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import flowsint_client as fc  # noqa: E402
+from site_clone_analyze import drop_httrack_findings  # noqa: E402
 
 
 def _host(url: str) -> str:
@@ -137,7 +138,7 @@ def ingest_findings(
     start_url = str(report.get("start_url") or "")
     host = _host(start_url) or "cloned-site"
     summary = report.get("summary") or {}
-    findings = list(report.get("findings") or [])
+    findings = drop_httrack_findings(list(report.get("findings") or []))
 
     site_label = (host + " (clone)")[:200]
     site_props = {

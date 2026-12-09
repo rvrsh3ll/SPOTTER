@@ -4,6 +4,12 @@
 POST /clone            start a job (async), returns {job_id, status}
 GET  /jobs/<id>        status, progress, analysis summary (no raw secrets)
 POST /jobs/<id>/source read-only scrubbed snippet of deobf/ocr/mirror source
+POST /jobs/<id>/files  list one folder under mirror/, deobf/, or ocr/
+POST /jobs/<id>/preview
+                       scrubbed text preview, or an image description
+GET  /raw/<campaign>/<job>/<path>
+                       stream one clone file. Inline is raster images only.
+                       ?dl=1 is an attachment of the stored bytes.
 POST /jobs/<id>/cancel request cancel
 GET  /health           liveness
 """
@@ -20,7 +26,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 ROOT = Path(os.environ.get("SPOTTER_SCRIPTS_DIR") or "/data/scripts")
 if str(ROOT) not in sys.path:
@@ -40,6 +46,32 @@ def _job_dir(campaign_id: str, job_id: str) -> Path:
     if not SAFE.match(job_id or ""):
         raise ValueError("invalid job id")
     return DATA / camp / job_id
+
+
+def _job_dir_strict(campaign_id: str, job_id: str) -> Path | None:
+    """Job directory, or None when the ids are not safe campaign/job tokens.
+
+    Unlike ``_job_dir``, a bad campaign id is not remapped onto ``unknown``.
+    """
+    if not SAFE.match(campaign_id or "") or not SAFE.match(job_id or ""):
+        return None
+    return DATA / campaign_id / job_id
+
+
+def _browse(body: dict[str, Any], job_id: str, *, preview: bool) -> tuple[int, dict[str, Any]]:
+    campaign_id = str(body.get("campaign_id") or "")
+    rel = str(body.get("path") or "")
+    job_dir = _job_dir_strict(campaign_id, job_id)
+    if job_dir is None or not job_dir.is_dir():
+        return 404, {"ok": False, "error": "unknown job"}
+    try:
+        from site_clone_analyze import list_job_tree, preview_job_file
+    except Exception as e:
+        return 500, {"ok": False, "error": "file browser unavailable: %s" % type(e).__name__}
+    result = preview_job_file(job_dir, rel) if preview else list_job_tree(job_dir, rel)
+    if not isinstance(result, dict):
+        return 500, {"ok": False, "error": "file browser unavailable"}
+    return (200 if result.get("ok") else 400), result
 
 
 def _read_source(body: dict[str, Any], job_id: str) -> dict[str, Any]:
@@ -64,9 +96,20 @@ def _read_source(body: dict[str, Any], job_id: str) -> dict[str, Any]:
     )
 
 
+def _scrub_analysis(analysis: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Hide HTTrack's own index, cookie jar, and mirror stamps."""
+    if not isinstance(analysis, dict):
+        return analysis
+    try:
+        from site_clone_analyze import scrub_httrack_analysis
+        return scrub_httrack_analysis(analysis)
+    except Exception:
+        return analysis
+
+
 def _public(job: dict[str, Any]) -> dict[str, Any]:
     """Strip anything a browser or log should not see."""
-    analysis = job.get("analysis") or {}
+    analysis = _scrub_analysis(job.get("analysis") or {}) or {}
     findings = analysis.get("findings") or []
     out = {
         "job_id": job.get("job_id"),
@@ -87,6 +130,7 @@ def _public(job: dict[str, Any]) -> dict[str, Any]:
         "deobfuscation": job.get("deobfuscation") or None,
         "ocr": job.get("ocr") or None,
         "dns": job.get("dns") or None,
+        "call_log": [row for row in (job.get("call_log") or []) if isinstance(row, dict)][:80],
         "ingested": job.get("ingested") or _load_ingested(job) or None,
         "analysis": {
             "ok": analysis.get("ok"),
@@ -135,6 +179,8 @@ def _run_job(job_id: str) -> None:
 
     def progress_cb(p: dict[str, Any]) -> None:
         job["progress"] = p
+        if isinstance(p.get("call_log"), list):
+            job["call_log"] = [dict(row) for row in p["call_log"] if isinstance(row, dict)]
         if p.get("dns"):
             job["dns"] = p["dns"]
             _save(job)
@@ -166,6 +212,7 @@ def _run_job(job_id: str) -> None:
             "deobfuscation": result.get("deobfuscation") or {},
             "ocr": result.get("ocr") or {},
             "dns": result.get("dns") or job.get("dns") or {},
+            "call_log": result.get("call_log") or job.get("call_log") or [],
         })
         if job.get("cancel"):
             job["status"] = "cancelled"
@@ -173,6 +220,11 @@ def _run_job(job_id: str) -> None:
     except KeyboardInterrupt:
         job["status"] = "cancelled"
         job["error"] = "cancelled"
+        log = list(job.get("call_log") or [])
+        log.append(site_clone.call_log_row(
+            "httrack", str(job.get("url") or ""), "cancelled", "cancelled", "",
+        ))
+        job["call_log"] = log
     except Exception as e:
         job["status"] = "failed"
         job["error"] = type(e).__name__ + ": " + str(e)[:200]
@@ -233,7 +285,62 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _send_raw(self) -> None:
+        """Stream one clone file. HTML and scripts are never an inline type."""
+        parsed = urlparse(self.path)
+        path = unquote(parsed.path or "")
+        m = re.match(r"^/raw/([A-Za-z0-9._-]{1,80})/([A-Za-z0-9._-]{1,80})/(.+)$", path)
+        if not m:
+            self._send(404, {"ok": False, "error": "not found"})
+            return
+        campaign_id, job_id, rel = m.group(1), m.group(2), m.group(3)
+        job_dir = _job_dir_strict(campaign_id, job_id)
+        if job_dir is None or not job_dir.is_dir():
+            self._send(404, {"ok": False, "error": "unknown job"})
+            return
+        qs = parse_qs(parsed.query or "")
+        download = str((qs.get("dl") or ["0"])[0]).lower() in {"1", "true", "yes"}
+        try:
+            from site_clone_analyze import open_clone_download
+        except Exception as e:
+            self._send(500, {"ok": False, "error": "file browser unavailable: %s" % type(e).__name__})
+            return
+        decided = open_clone_download(job_dir, rel, download=download)
+        if not decided.get("ok"):
+            self._send(int(decided.get("status") or 404), {
+                "ok": False,
+                "error": decided.get("error") or "not found",
+            })
+            return
+        file_path = decided["path"]
+        size = int(decided.get("size") or 0)
+        self.send_response(200)
+        self.send_header("Content-Type", str(decided.get("content_type") or "application/octet-stream"))
+        self.send_header("Content-Disposition", str(decided.get("disposition") or "attachment"))
+        self.send_header("Content-Length", str(size))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "private, no-store")
+        self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
+        self.end_headers()
+        try:
+            with open(file_path, "rb") as fh:
+                remaining = size
+                while remaining > 0:
+                    chunk = fh.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except OSError:
+            return
+
     def do_GET(self) -> None:  # noqa: N802
+        raw_path = unquote(urlparse(self.path).path or "")
+        if raw_path.startswith("/raw/"):
+            self._send_raw()
+            return
         path = urlparse(self.path).path.rstrip("/") or "/"
         if path == "/health":
             info = {"ok": True}
@@ -273,7 +380,11 @@ class Handler(BaseHTTPRequestHandler):
                     status = camp / job_id / "status.json"
                     if status.is_file():
                         try:
-                            self._send(200, json.loads(status.read_text()))
+                            payload = json.loads(status.read_text(encoding="utf-8"))
+                            if isinstance(payload, dict) and isinstance(payload.get("analysis"), dict):
+                                payload = dict(payload)
+                                payload["analysis"] = _scrub_analysis(payload["analysis"])
+                            self._send(200, payload)
                             return
                         except Exception:
                             break
@@ -319,6 +430,16 @@ class Handler(BaseHTTPRequestHandler):
             job_id = m.group(1)
             result = _read_source(body, job_id)
             self._send(200 if result.get("ok") else 400, result)
+            return
+        m = re.match(r"^/jobs/([A-Za-z0-9._-]+)/files$", path)
+        if m:
+            code, result = _browse(body, m.group(1), preview=False)
+            self._send(code, result)
+            return
+        m = re.match(r"^/jobs/([A-Za-z0-9._-]+)/preview$", path)
+        if m:
+            code, result = _browse(body, m.group(1), preview=True)
+            self._send(code, result)
             return
         m = re.match(r"^/jobs/([A-Za-z0-9._-]+)/ingested$", path)
         if m:

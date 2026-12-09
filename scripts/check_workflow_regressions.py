@@ -61,6 +61,7 @@ TARGETS = {
     "29": WORKFLOW_DIR / "29-analysis-correction.json",
     "31": WORKFLOW_DIR / "31-tuoni-ingestor.json",
     "35": WORKFLOW_DIR / "35-china-recon.json",
+    "36": WORKFLOW_DIR / "36-eyewitness.json",
 }
 
 # Flowsint's built-in node types. Neo4j labels are case-sensitive and
@@ -2298,22 +2299,16 @@ def _url_template(node: Any) -> str:
 
 
 def check_target_contact_is_proxied(failures: List[str]) -> None:
-    """Nothing in WF13 may contact the TARGET off the campaign proxy.
+    """WF13 must not open a connection to the engagement target.
 
-    WF13's website-title probe called `req.get(f'https://{domain}')` with no
-    `proxies=` from the day it was written. On a Russian defence-sector target,
-    on a campaign whose Tor egress was configured precisely to prevent it, every
-    single run therefore touched the target from this host's real IP -- and the
-    leak was invisible because the proxied site_rag crawl beside it returned
-    nothing while the title arrived anyway.
+    The homepage title GET and the no-key HTTP probes used to run inside this
+    workflow. They are listed on direct_calls and run from the Active tab, so
+    the operator sees them and they stay on the campaign proxy path (Site Clone).
+    A domain in a query string is still a third-party lookup ABOUT the target
+    (Shodan, CertKit, Flare). Those are covered by install_egress_guard.
 
-    The pin is deliberately the RULE and not that one line: a check for
-    `proxies=` near the old line number would not stop the next such call site
-    being added. It is scoped to the URL's NETLOC because that is what "we
-    contacted the target" means. A domain in a query string is a third-party
-    lookup ABOUT the target (Shodan, CertKit, Flare). Those still must not
-    leave from this host when a campaign proxy is set; install_egress_guard
-    forces that, and check_campaign_proxy_guard pins the call.
+    A URL passed as a bare name is not visible to this walk. scripts/smoke_workflow13.py
+    asserts that a run makes no GET whose host is the engagement domain.
     """
     try:
         wf = load_json(TARGETS["13"])
@@ -2321,8 +2316,9 @@ def check_target_contact_is_proxied(failures: List[str]) -> None:
         failures.append(f"WF13: unreadable ({exc})")
         return
 
-    seen = 0
+    codes = []
     for node_name, code in code_nodes(wf).items():
+        codes.append(code)
         try:
             tree = ast.parse(code)
         except SyntaxError:
@@ -2342,23 +2338,19 @@ def check_target_contact_is_proxied(failures: List[str]) -> None:
                      for n in group.split("|")}
             if not names & TARGET_URL_NAMES:
                 continue
-            seen += 1
-            if not any(k.arg == "proxies" for k in call.keywords):
-                failures.append(
-                    f"WF13 {node_name} line {call.lineno}: {tmpl[:60]!r} builds its "
-                    f"HOST from the target and passes no proxies= — that request "
-                    f"leaves from this host's real IP. Pass proxies=THC_PROXIES "
-                    f"(and headers with THC_USER_AGENT), or route it through "
-                    f"site_rag, which is already proxied."
-                )
-    if not seen:
-        # A guard that matches nothing passes forever. If the target variable is
-        # ever renamed, this says so instead of going quietly blind.
+            failures.append(
+                f"WF13 {node_name} line {call.lineno}: {tmpl[:60]!r} builds its "
+                f"HOST from the target. Do not fetch it here. Append a direct_calls "
+                f"row (tool http-get) so the Active tab can run it."
+            )
+    blob = "\n".join(codes)
+    if "_defer_direct(domain, 443, 'website-title', 'https')" not in blob:
         failures.append(
-            "WF13: no request whose host is built from the target was found at "
-            "all — check_target_contact_is_proxied has gone blind (renamed "
-            "variable? add it to TARGET_URL_NAMES)"
+            "WF13: the homepage title fetch must be listed for the Active tab "
+            "via _defer_direct(domain, 443, 'website-title', 'https')"
         )
+    if "'direct_calls'" not in blob and '"direct_calls"' not in blob:
+        failures.append("WF13: direct_calls is missing from the domain-recon result")
 
 
 def check_campaign_proxy_guard(failures: List[str]) -> None:
@@ -2379,6 +2371,7 @@ def check_campaign_proxy_guard(failures: List[str]) -> None:
         "30-russian-corporate-intel.json": ("install_guard_from_body(req, body", "kill_switch"),
         "32-site-clone.json": ('body.get("kill_switch")',),
         "35-china-recon.json": ("install_guard_from_body(requests, body)", "kill_switch_from_body(body)"),
+        "36-eyewitness.json": ('body.get("kill_switch")', "parse_eyewitness_directory"),
     }
     for filename, needles in expected.items():
         try:
@@ -2430,6 +2423,9 @@ def check_task_runner_env(failures: List[str]) -> None:
                 "ADAPTIX_API_URL", "ADAPTIX_USERNAME", "ADAPTIX_PASSWORD",
                 # WF31's fetch node reads all three; same silent-noop trap as WF28.
                 "TUONI_API_URL", "TUONI_USERNAME", "TUONI_PASSWORD",
+                # WF36's status node reads both. Unlisted, the poll names the
+                # scanner unreachable and never imports the report.
+                "EYEWITNESS_API_URL", "EYEWITNESS_DATA",
                 # WF13's org source. HH_USER_AGENT unlisted is the nastiest of
                 # these: hh_client refuses API mode without it, so the block
                 # silently drops back to scraping and an operator who configured

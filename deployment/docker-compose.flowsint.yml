@@ -54,6 +54,10 @@ services:
       SPOTTER_COOKIE_DOMAIN: ${SPOTTER_COOKIE_DOMAIN:-spotter.localhost}
       # Host broker socket. The age key is NOT mounted into this container.
       SPOTTER_SECRET_BROKER_SOCK: /run/spotter/broker.sock
+      # Wraps operator LLM tokens and Prompt-tab transcripts in auth.db.
+      # Absent or short: the auth service refuses to store them (the browser
+      # keeps the token for the tab only). Rotate only if those rows can be lost.
+      SPOTTER_OPERATOR_STATE_KEY: ${SPOTTER_OPERATOR_STATE_KEY:-}
     volumes:
       # Bind mount (not a named volume) so scripts/spotter_user.py can manage
       # accounts from the host without docker exec.
@@ -224,6 +228,37 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
+  # ── EyeWitness (Active-tab screenshots) ───────────────────────────────────
+  # One scan at a time. Output: ${SPOTTER_HOME}/data/eyewitness/<campaign>/<job>/out
+  # (Requests.csv + screens/). n8n imports that directory; this container does
+  # not publish a host port. Chromium needs a larger /dev/shm, and docker-default
+  # AppArmor often stops it from starting.
+  eyewitness-api:
+    build:
+      context: ${SPOTTER_HOME}/eyewitness-api
+    container_name: spotter-eyewitness
+    restart: unless-stopped
+    shm_size: "1gb"
+    networks:
+      - flowsint_net
+    environment:
+      - SPOTTER_SCRIPTS_DIR=/data/scripts
+      - EYEWITNESS_DATA=/data/eyewitness
+      - EYEWITNESS_PORT=7053
+      - EYEWITNESS_PY=/opt/eyewitness/Python/EyeWitness.py
+    volumes:
+      - ${SPOTTER_SCRIPTS_DIR:-${SPOTTER_HOME}/scripts}:/data/scripts:ro
+      - ${EYEWITNESS_HOST_DIR:-${SPOTTER_HOME}/data/eyewitness}:/data/eyewitness
+    security_opt:
+      - apparmor:unconfined
+    healthcheck:
+      test: ["CMD", "python3", "-c",
+             "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7053/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
 
   # ── Egress control-plane sidecar ──────────────────────────────────────────
   # Backs the Infrastructure tab: a single managed SSH SOCKS tunnel, a single

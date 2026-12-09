@@ -14,6 +14,7 @@ Usage:
 
 from __future__ import annotations
 
+import ast
 import importlib
 import json
 import os
@@ -77,7 +78,8 @@ _FOFA_DENIED: Dict[str, set] = {
 def build_fake_requests(thc_mode: str = "normal",
                         flare_creds: int = 0,
                         fofa_mode: str = "normal",
-                        shodan_mode: str = "normal") -> Tuple[types.ModuleType, Dict[str, Any]]:
+                        shodan_mode: str = "normal",
+                        empty_dns_a: bool = False) -> Tuple[types.ModuleType, Dict[str, Any]]:
     state: Dict[str, Any] = {"gets": [], "posts": [], "fofa_fields": [], "fofa_keys": []}
     fake = types.ModuleType("requests")
 
@@ -89,6 +91,8 @@ def build_fake_requests(thc_mode: str = "normal",
         if parsed.netloc in {"dns.google", "cloudflare-dns.com"}:
             qtype = (query.get("type") or [""])[0]
             if qtype == "A":
+                if empty_dns_a:
+                    return FakeResponse(payload={"Answer": []})
                 return FakeResponse(payload={"Answer": [{"data": "203.0.113.10"}]})
             if qtype == "MX":
                 # Two hosts, ONE platform: the fixture for the fold assertion.
@@ -1003,9 +1007,10 @@ def run_smoke_case(code: str, payload: Dict[str, Any], thc_mode: str = "normal",
                    tavily_matched: bool = True,
                    tavily_key: bool = True,
                    extra_settings: Dict[str, int] | None = None,
+                   empty_dns_a: bool = False,
                    ) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
     fake_requests, request_state = build_fake_requests(
-        thc_mode, flare_creds, fofa_mode, shodan_mode)
+        thc_mode, flare_creds, fofa_mode, shodan_mode, empty_dns_a)
     # certcreep talks to crt.sh via urllib, not requests. Leave it unstubbed and
     # every case in this offline test waits on a live CT dump.
     fake_certcreep = types.ModuleType("certcreep")
@@ -1063,6 +1068,16 @@ def run_smoke_case(code: str, payload: Dict[str, Any], thc_mode: str = "normal",
     assert_true(not result.get("error"), "WF13 returned an error", result.get("error"))
     request_state["certcreep_calls"] = certcreep_calls
     return result, request_state, flowsint_state
+
+
+def _target_urls(reqs: Dict[str, Any], domain: str = "example.com") -> List[str]:
+    """GETs whose host is the engagement domain. Third-party APIs are not these."""
+    found: List[str] = []
+    for item in (reqs or {}).get("gets") or []:
+        host = (urlparse(str(item.get("url") or "")).hostname or "").lower()
+        if host == domain or host.endswith("." + domain):
+            found.append(str(item.get("url") or ""))
+    return found
 
 
 def main() -> None:
@@ -1287,15 +1302,22 @@ def main() -> None:
     assert_true((shodan_bypass.get("shodan_api_status") or {}).get("bypass_proxy") is True,
                 "shodan_api_status.bypass_proxy must be true when the toggle is on",
                 shodan_bypass.get("shodan_api_status"))
-    title_gets = [g for g in shodan_bypass_reqs["gets"]
-                  if "example.com" in g["url"] and urlparse(g["url"]).scheme in {"http", "https"}
-                  and urlparse(g["url"]).netloc.endswith("example.com")]
-    # Target probes keep the campaign proxy even when Shodan bypasses it.
-    if title_gets:
-        assert_true(all(g["kwargs"].get("proxies", {}).get("https") == "socks5h://proxy.local:1080"
-                        for g in title_gets),
-                    "target HTTP probes must stay on the campaign proxy when Shodan bypasses it",
-                    title_gets)
+    # Target HTTP is listed for the Active tab. Domain recon must not GET it,
+    # including when Shodan itself is allowed to bypass the proxy.
+    _bypass_targets = _target_urls(shodan_bypass_reqs)
+    assert_true(not _bypass_targets,
+                "domain recon must not GET the target when Shodan bypasses the proxy",
+                _bypass_targets)
+    _main_targets = _target_urls(request_state)
+    assert_true(not _main_targets,
+                "domain recon must not GET the engagement target",
+                _main_targets)
+    _title_calls = [c for c in (result.get("direct_calls") or [])
+                    if c.get("reason") == "website-title"]
+    assert_true(_title_calls and _title_calls[0].get("target") == "https://example.com"
+                and _title_calls[0].get("tool") == "http-get",
+                "the homepage title fetch is listed for the Active tab",
+                result.get("direct_calls"))
 
     fofa_bypass, fofa_bypass_reqs, _ = run_smoke_case(
         code, dict(payload, sources=["fofa"]), extra_settings={"FOFA_BYPASS_PROXY": 1})
@@ -1550,24 +1572,35 @@ def main() -> None:
                 "fofa_status must be present on a run that included FOFA",
                 sorted(fofa_run))
 
-    # ── FOFA no-key fallback: HTTP probing of discovered subdomains ─────────
-    # When FOFA_API_KEY is not set, WF13 should HTTP-probe discovered subdomains
-    # instead of skipping entirely. The probed data populates fofa_results with
-    # title, server, protocol, host — a subset of what the FOFA API returns.
+    # ── FOFA no-key: list target HTTP for the Active tab, do not fetch it ──
+    # When FOFA_API_KEY is not set, discovered subdomains are direct_calls.
+    # They are not fetched, and fofa_results stays empty.
     _no_key_env = {"FOFA_API_KEY": ""}
     _fofa_nokey, _fnk_reqs, _ = run_smoke_case(code, dict(payload, sources=["fofa"]),
                                                 extra_env=_no_key_env)
     _fnk_status = _fofa_nokey.get("fofa_status") or {}
-    assert_true(_fnk_status.get("state") in ("probed", "no_key"),
-                "FOFA no-key should either probe subdomains or report no_key if none found",
+    assert_true(_fnk_status.get("state") in ("active", "no_key"),
+                "FOFA no-key lists target HTTP for the Active tab, or reports no_key when nothing was discovered",
                 _fnk_status)
-    if _fnk_status.get("state") == "probed":
-        assert_true(_fofa_nokey.get("fofa_results"),
-                    "FOFA no-key probing should populate fofa_results when subdomains exist",
+    _fnk_calls = [c for c in (_fofa_nokey.get("direct_calls") or [])
+                  if c.get("reason") == "fofa-no-key"]
+    if _fnk_status.get("state") == "active":
+        assert_true(_fnk_calls,
+                    "an active FOFA no-key run must list direct_calls",
+                    _fofa_nokey.get("direct_calls"))
+        assert_true(not _fofa_nokey.get("fofa_results"),
+                    "FOFA no-key must not invent fofa_results from a live probe",
                     _fofa_nokey.get("fofa_results"))
-        assert_true("probed" in (_fnk_status.get("detail") or "").lower(),
-                    "FOFA no-key probed status should mention probing in detail",
+        assert_true("active tab" in (_fnk_status.get("detail") or "").lower(),
+                    "FOFA no-key detail must point at the Active tab",
                     _fnk_status)
+    assert_true(any(c.get("reason") == "website-title" and c.get("target") == "https://example.com"
+                    for c in (_fofa_nokey.get("direct_calls") or [])),
+                "the homepage title fetch is listed for Active on a FOFA no-key run",
+                _fofa_nokey.get("direct_calls"))
+    assert_true(not _target_urls(_fnk_reqs),
+                "FOFA no-key must not GET the target",
+                _target_urls(_fnk_reqs))
     # Verify no FOFA API calls were made
     _fofa_api_calls = [g for g in _fnk_reqs["gets"]
                        if urlparse(g["url"]).netloc == "fofa.info"]
@@ -2244,18 +2277,37 @@ def main() -> None:
                 "the other providers still fill the profile",
                 unreach.get("org_profile"))
 
-    # ── The website-title probe must not touch the target off-proxy ──────────
-    # It is the only req.* call in WF13 that contacts the TARGET rather than a
-    # third-party API, and it went out direct on every run, from this host's
-    # real IP, while the crawl beside it was proxied. The shape of the call is
-    # pinned in scripts/check_workflow_regressions.py, which catches the next
-    # such call site as well; what this checks is the one that leaked.
-    _title_call = code.split("wr = req.get(", 1)[1].split(")", 1)[0]
-    assert_true("proxies=THC_PROXIES" in _title_call,
-                "the website-title probe rides the campaign proxy", _title_call)
-    assert_true("THC_USER_AGENT" in _title_call,
-                "...with the campaign's user agent, not a hardcoded one",
-                _title_call)
+    # The homepage GET is not made in this workflow. It is listed for the
+    # Active tab. check_target_contact_is_proxied pins the same rule.
+    assert_true("wr = req.get(" not in code,
+                "the old homepage GET must stay removed")
+    assert_true("_defer_direct(domain, 443, 'website-title', 'https')" in code,
+                "the homepage title fetch is listed for the Active tab")
+    # These helpers used to be nested inside `if result['dns_a']`. n8n runs
+    # the node as one function, so a domain with no A record left the names
+    # local and unbound, and the homepage line raised UnboundLocalError.
+    _top_defs = {n.name for n in ast.parse(code).body if isinstance(n, ast.FunctionDef)}
+    for _fn in ("_defer_direct", "_probe_http", "_note_shodan", "_shodan_blocked_detail"):
+        assert_true(_fn in _top_defs,
+                    _fn + " must be defined before the DNS-A branch, at module scope")
+    empty_a, empty_reqs, _ = run_smoke_case(
+        code, dict(payload, sources=["assets", "shodan", "fofa"]),
+        empty_dns_a=True,
+        extra_env={"FOFA_API_KEY": "",
+                   "CENSYS_API_ID": "smoke-id", "CENSYS_API_SECRET": "smoke-secret"})
+    assert_true(not empty_a.get("dns_a"),
+                "an empty A answer leaves dns_a empty", empty_a.get("dns_a"))
+    _empty_titles = [c for c in (empty_a.get("direct_calls") or [])
+                     if c.get("reason") == "website-title"]
+    assert_true(_empty_titles and _empty_titles[0].get("target") == "https://example.com",
+                "a domain with no A record still lists the homepage for the Active tab",
+                empty_a.get("direct_calls"))
+    assert_true(not _target_urls(empty_reqs),
+                "a domain with no A record is still not fetched",
+                _target_urls(empty_reqs))
+    assert_true((empty_a.get("shodan_api_status") or {}).get("state"),
+                "Censys can still record Shodan status when the DNS-A branch was skipped",
+                empty_a.get("shodan_api_status"))
 
     # ── One provider failing must not cost the others ────────────────────────
     broken, _, _ = run_smoke_case(code, org_payload, serp_fail=True, site_fail=True)

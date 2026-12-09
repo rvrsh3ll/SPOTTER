@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""
+# `sh ingest_eyewitness.py` would otherwise parse this file as a shell script.
+# The backticks in the notes below are command substitutions to sh, so a
+# suggested `sh ingest_eyewitness.py <domain>` reports "screens/: No such file"
+# and "Requests.csv: command not found" instead of running. This line is exec
+# for sh and a discarded string for Python.
+"exec" "python3" "$0" "$@"
+from __future__ import annotations
+
+__doc__ = """
 ingest_eyewitness.py — Host-side ingest for EyeWitness web-recon output that is too
 large to base64 through the web UI.
 
@@ -37,8 +45,6 @@ USAGE
     Re-running is safe: Flowsint MERGEs nodes on nodeLabel (the URL), so a repeated
     ingest updates in place instead of duplicating.
 """
-
-from __future__ import annotations
 
 import argparse
 import json
@@ -112,7 +118,27 @@ def _dir_bytes(path: str) -> int:
     return total
 
 
+def refuse_domain_argv(argv: Optional[List[str]], script: str) -> List[str]:
+    """Reject a bare domain. These scripts read a capture directory, not a target name.
+
+    Intelligence query was telling operators to run `sh <script> example.com`.
+    That is not a scan, and argparse's missing-flag error does not say so.
+    """
+    args = list(sys.argv[1:] if argv is None else argv)
+    has_input = any(a == "--input" or a.startswith("--input=") for a in args)
+    bare = [a for a in args if a != "--" and not a.startswith("-")]
+    if bare and not has_input:
+        raise SystemExit(
+            f"{script} reads an existing capture directory or zip. "
+            f"It does not scan a domain.\n"
+            f"  python3 scripts/{script} --input <output-dir> --campaign <name>\n"
+            f"Refused: {' '.join(bare)}"
+        )
+    return args
+
+
 def main(argv: Optional[List[str]] = None) -> int:
+    argv = refuse_domain_argv(argv, "ingest_eyewitness.py")
     ap = argparse.ArgumentParser(
         description="Ingest EyeWitness output directly into a campaign's sketch.",
         formatter_class=argparse.RawDescriptionHelpFormatter,

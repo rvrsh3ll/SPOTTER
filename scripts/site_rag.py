@@ -2089,6 +2089,8 @@ def pages_from_clone_tree(
         for path in deobf_js:
             selected.append((path, deobf, True, "js"))
 
+    from site_clone_analyze import is_httrack_cookie_file, is_httrack_index_html
+
     total = 0
     for path, root, from_deobf, kind in selected:
         out["files_considered"] += 1
@@ -2114,6 +2116,13 @@ def pages_from_clone_tree(
             text_in = raw.decode("utf-8")
         except UnicodeDecodeError:
             text_in = raw.decode("utf-8", errors="replace")
+        # HTTrack's local index and cookie jar describe the copier, not the target.
+        if kind == "html" and is_httrack_index_html(text_in):
+            out["files_skipped"] += 1
+            continue
+        if path.name.lower() == "cookies.txt" and is_httrack_cookie_file(path):
+            out["files_skipped"] += 1
+            continue
         title = ""
         body = ""
         if kind == "html":

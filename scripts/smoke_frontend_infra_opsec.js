@@ -1212,6 +1212,22 @@ async function main() {
   ok(/Respect OPSEC/.test(hit.err) && hit.calls.length === 0,
      'site clone start requires Respect OPSEC while armed', hit.err);
 
+  w.saveInfraConfig(Object.assign({}, w.getInfraConfig(), { enabled: false, proxyType: 'none' }));
+  hit = await capture('/webhook/eyewitness', { action: 'status', job_id: 'ew-1' });
+  ok(!hit.err && hit.calls.length === 1, 'eyewitness status is not blocked', hit.err);
+  hit = await capture('/webhook/eyewitness', { action: 'start', urls: ['https://example.com/'] });
+  ok(/no proxy is configured/.test(hit.err) && hit.calls.length === 0,
+     'eyewitness start is refused without a proxy', hit.err);
+  w.saveInfraConfig(Object.assign({}, w.getInfraConfig(), {
+    enabled: true, proxyType: 'tor', torSocksHost: 'ssh-tunnel-api', torSocksPort: '9050',
+  }));
+  w.infraRememberTor({ running: true, tor: { bootstrapped: true } });
+  hit = await capture('/webhook/eyewitness', {
+    action: 'start', urls: ['https://example.com/'], options: { respect_opsec: false },
+  });
+  ok(/Respect OPSEC/.test(hit.err) && hit.calls.length === 0,
+     'eyewitness start requires Respect OPSEC while armed', hit.err);
+
   d.getElementById('infra-enabled').checked = false;
   d.getElementById('infra-proxy-type').value = 'none';
   let egressFetches = 0;
