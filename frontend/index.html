@@ -1066,6 +1066,12 @@ details.llm-details[open] > summary::before { content: '▾'; }
 .soc-tw:hover { border-color: #4da3e0; color: #4da3e0; }
 .soc-gh { border-color: rgba(200,210,220,.25); color: #9ba8b2; }
 .soc-gh:hover { border-color: #9ba8b2; color: #9ba8b2; }
+/* One enriched account plus its FP chip. A marked account stays on the card
+   only while the operator is reviewing false positives, and then reads as
+   withdrawn the same way an FP row does elsewhere. */
+.soc-item { display: inline-flex; align-items: center; gap: 4px; }
+.soc-item.soc-fp-on { opacity: 0.4; }
+.soc-item.soc-fp-on .soc-btn { text-decoration: line-through; text-decoration-color: rgba(196,124,50,.7); }
 
 /* ── collapsible sub-sections ────────────────────────────────────────── */
 .sub-det { margin-bottom: 16px; }
@@ -8127,6 +8133,167 @@ function safeUrl(u) {
   return /^https?:\/\//i.test(s) ? s : null;
 }
 
+/* ── Social-account false positives ──────────────────────────────────
+   An enriched profile (LinkedIn, maigret, super-enrich) can be the wrong
+   person. The mark is the same judgement as a photo FP or a web-endpoint FP:
+   hidden on the dossier and left out of its export, revealed only on purpose.
+   The URL list is campaign-local and, when the graph accepts it, stored on
+   the Individual as social_false_positives so the next browser agrees.
+   The key matches the webhook: trim, drop the fragment, drop one trailing
+   slash, compare case-insensitively. */
+let _showSocialFP = false;
+
+function _socFpKey(url) {
+  let u = String(url || '').trim();
+  if (!u) return '';
+  u = u.split('#')[0].trim();
+  if (u.endsWith('/')) u = u.slice(0, -1);
+  return u.toLowerCase();
+}
+
+function getSocialFPs() {
+  try { return JSON.parse(localStorage.getItem(('s.social_fps' + campSuffix())) || '{}') || {}; }
+  catch { return {}; }
+}
+function _socUrlIsFp(url) {
+  const u = safeUrl(url);
+  return !!(u && getSocialFPs()[_socFpKey(u)]);
+}
+function saveSocialFPs(m) {
+  try { localStorage.setItem(('s.social_fps' + campSuffix()), JSON.stringify(m)); } catch (e) {}
+}
+
+function _parseSocFpList(v) {
+  let raw = v;
+  if (typeof raw === 'string') {
+    const t = raw.trim();
+    if (!t) return [];
+    try { raw = JSON.parse(t); } catch { raw = [t]; }
+  }
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  raw.forEach(entry => {
+    const k = _socFpKey(entry);
+    if (k && !seen.has(k)) { seen.add(k); out.push(k); }
+  });
+  return out;
+}
+
+/* Graph marks win a fresh browser: a URL on the dossier's list is copied into
+   this campaign's local set the first time the card is drawn. A clear updates
+   the in-memory list first, so a re-render does not put the URL back. */
+function _socialFpSet(identity, social) {
+  const local = getSocialFPs();
+  const graph = _parseSocFpList(social && social.false_positives);
+  let dirty = false;
+  graph.forEach(u => {
+    if (!local[u]) {
+      local[u] = { ts: 0, individualId: (identity && identity.id) || '', fromGraph: true };
+      dirty = true;
+    }
+  });
+  if (dirty) saveSocialFPs(local);
+  return new Set(Object.keys(local).map(_socFpKey).filter(Boolean));
+}
+
+function _dossierSocialAccounts(soc) {
+  soc = soc || {};
+  const out = [];
+  const seen = new Set();
+  const push = (platform, url, extra) => {
+    const u = safeUrl(url);
+    const k = _socFpKey(u);
+    if (!u || !k || seen.has(k)) return;
+    seen.add(k);
+    out.push(Object.assign({ platform: platform || 'Profile', url: u }, extra || {}));
+  };
+  push('LinkedIn', soc.linkedin, { cls: 'soc-li', profileId: soc.linkedin_id });
+  push('Twitter / X', soc.twitter, { cls: 'soc-tw', profileId: soc.twitter_id });
+  push('GitHub', soc.github, { cls: 'soc-gh', profileId: soc.github_id });
+  (soc.other || []).forEach(p => {
+    const plat = String((p && p.platform) || '').trim();
+    push(plat ? plat.toUpperCase() : (p.username || 'Profile'), p && p.url, {
+      username: p && p.username, display_name: p && p.display_name, profileId: p && p.id,
+    });
+  });
+  return out;
+}
+
+function _socAccountHtml(a, individualId, fpSet) {
+  const on = fpSet.has(_socFpKey(a.url));
+  const cls = a.cls ? ' ' + a.cls : '';
+  const title = on
+    ? 'Clear the false-positive mark and show this account again'
+    : 'Mark this enriched account as a false positive. It is hidden on this dossier and left out of its export.';
+  return `<span class="soc-item${on ? ' soc-fp-on' : ''}">`
+    + `<a class="soc-btn${cls}" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${esc(a.platform || 'Profile')}</a>`
+    + `<button type="button" class="bkt-mk soc-fp${on ? ' on-fp' : ''}"`
+    + ` data-soc-url="${esc(a.url)}" data-soc-id="${esc(individualId || '')}" data-soc-pid="${esc(a.profileId || '')}"`
+    + ` onclick="toggleSocialFP(this)" title="${title}">FP</button></span>`;
+}
+
+function toggleShowSocialFP() {
+  _showSocialFP = !_showSocialFP;
+  if (_lastDossier) renderCard(_lastDossier);
+}
+
+function _noteSocialFpOnDossier(url, on) {
+  if (!_lastDossier) return;
+  const social = _lastDossier.social || (_lastDossier.social = {});
+  const key = _socFpKey(url);
+  const next = _parseSocFpList(social.false_positives).filter(u => u !== key);
+  if (on && key) next.push(key);
+  social.false_positives = next;
+}
+
+async function toggleSocialFP(btn) {
+  const url = btn && btn.dataset ? btn.dataset.socUrl : '';
+  const individualId = (btn && btn.dataset && btn.dataset.socId) || '';
+  const profileId = (btn && btn.dataset && btn.dataset.socPid) || '';
+  const key = _socFpKey(url);
+  if (!key) { toast('No profile URL to mark', 'err'); return; }
+  const fps = getSocialFPs();
+  const marking = !fps[key];
+  if (marking) fps[key] = { ts: Date.now(), individualId, profileId };
+  else delete fps[key];
+  saveSocialFPs(fps);
+  _noteSocialFpOnDossier(key, marking);
+
+  let persisted = false;
+  if (individualId) {
+    try {
+      const d = await fetchJson(apiUrl('social-fp'), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          individual_id: individualId,
+          profile_id: profileId || undefined,
+          url: key,
+          action: marking ? 'false_positive' : 'clear',
+        }),
+      });
+      persisted = !!(d && d.ok);
+    } catch (e) { persisted = false; }
+  }
+  toast(marking
+    ? (persisted ? 'Social account marked false positive' : 'Marked false positive in this browser only')
+    : (persisted ? 'Social false positive cleared' : 'Cleared in this browser only'),
+    (persisted || !individualId) ? 'ok' : 'inf');
+  if (btn) {
+    btn.classList.toggle('on-fp', marking);
+    const item = btn.closest ? btn.closest('.soc-item') : null;
+    if (item) item.classList.toggle('soc-fp-on', marking);
+    btn.title = marking
+      ? 'Clear the false-positive mark and show this account again'
+      : 'Mark this enriched account as a false positive. It is hidden on this dossier and left out of its export.';
+  }
+  if (_lastDossier) {
+    const still = _parseSocFpList(_lastDossier.social && _lastDossier.social.false_positives);
+    if (!still.length && !Object.keys(getSocialFPs()).length) _showSocialFP = false;
+    renderCard(_lastDossier);
+  }
+}
+
 function renderCard(d) {
   _revokeAvatarBlobs();
   _lastDossier = d;
@@ -8322,17 +8489,20 @@ function renderCard(d) {
   }
 
   // ── Online presence ───────────────────────────────────────────────────────
-  const hasLinks = soc.linkedin || soc.twitter || soc.github || (soc.other||[]).length;
-  if (hasLinks) {
-    h += `<div class="sh">Online presence</div><div class="soc-links">`;
-    if (soc.linkedin) { const u=safeUrl(soc.linkedin); if(u) h+=`<a class="soc-btn soc-li" href="${esc(u)}" target="_blank" rel="noopener noreferrer">LinkedIn</a>`; }
-    if (soc.twitter)  { const u=safeUrl(soc.twitter);  if(u) h+=`<a class="soc-btn soc-tw" href="${esc(u)}" target="_blank" rel="noopener noreferrer">Twitter / X</a>`; }
-    if (soc.github)   { const u=safeUrl(soc.github);   if(u) h+=`<a class="soc-btn soc-gh" href="${esc(u)}" target="_blank" rel="noopener noreferrer">GitHub</a>`; }
-    (soc.other||[]).forEach(p => {
-      const u = safeUrl(p.url);
-      const lbl = esc((p.platform||'').toUpperCase() || p.username || 'Profile');
-      if (u) h += `<a class="soc-btn" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${lbl}</a>`;
-    });
+  const socAccounts = _dossierSocialAccounts(soc);
+  const socFp = _socialFpSet(id, soc);
+  const socMarked = socAccounts.filter(a => socFp.has(_socFpKey(a.url)));
+  const socShown = socAccounts.filter(a => _showSocialFP || !socFp.has(_socFpKey(a.url)));
+  if (socAccounts.length) {
+    const nFp = socMarked.length;
+    const fpBtn = nFp
+      ? `<button type="button" class="btn" style="font-size:9px;padding:1px 7px;" onclick="toggleShowSocialFP()" title="${_showSocialFP ? 'Hide accounts marked false positive' : 'Show accounts marked false positive'}">${_showSocialFP ? 'Hide' : 'Show'} ${nFp} false positive${nFp === 1 ? '' : 's'}</button>`
+      : '';
+    h += `<div class="sh"><span>Online presence</span>${fpBtn}</div><div class="soc-links">`;
+    socShown.forEach(a => { h += _socAccountHtml(a, id.id, socFp); });
+    if (!socShown.length) {
+      h += `<span style="color:var(--dim);font-family:var(--mono);font-size:10px;">Every enriched account on this person is marked false positive.</span>`;
+    }
     h += `</div>`;
   }
 
@@ -10730,9 +10900,13 @@ function renderSuperEnrich(reports) {
     const subj = d.subject || {};
     const src = d.sources || {};
 
-    const socLinks = (idn.social_profiles || []).map(p =>
-      `<a href="${esc(p.url)}" target="_blank" rel="noopener" title="${esc(p.url || '')}">${esc(p.platform || 'link')}${p.display_name ? ' · ' + esc(p.display_name) : ''}</a>`
-    ).join('');
+    const socLinks = (idn.social_profiles || []).map(p => {
+      const u = safeUrl(p.url);
+      if (!u) return '';
+      const on = !!getSocialFPs()[_socFpKey(u)];
+      return `<span class="soc-item${on ? ' soc-fp-on' : ''}"><a href="${esc(u)}" target="_blank" rel="noopener" title="${esc(u)}">${esc(p.platform || 'link')}${p.display_name ? ' · ' + esc(p.display_name) : ''}</a>`
+        + `<button type="button" class="bkt-mk soc-fp${on ? ' on-fp' : ''}" data-soc-url="${esc(u)}" data-soc-id="${esc(r.target.id || '')}" onclick="toggleSocialFP(this)" title="${on ? 'Clear the false-positive mark' : 'Mark this account as a false positive for this person'}">FP</button></span>`;
+    }).join('');
     const socHtml = socLinks
       ? `<div class="se-social">${socLinks}</div>`
       : `<span style="color:var(--dim)">none</span>`;
@@ -11851,7 +12025,7 @@ async function syncCampaignsOnBoot() {
 /* Base localStorage keys holding per-campaign annotation/cache data (namespaced by
    '::'+campId via campSuffix()). Used to securely purge one campaign's data. */
 const CAMP_SCOPED_KEYS = ['s.pinned','s.dossier_enriched','s.hidden_targets','s.show_hidden','s.infrastructure',
-  's.flare_enriched','s.flare_anno','s.photo_fps','s.photo_verified','s.compromised',
+  's.flare_enriched','s.flare_anno','s.photo_fps','s.photo_verified','s.social_fps','s.compromised',
   's.oi_targets','s.dev_compromised','s.dev_oi_targets','s.targets_cache','s.agents_cache',
   's.val_targets','s.dev_val_targets',
   's.oos_targets','s.dev_oos_targets','s.show_oos',
@@ -19209,10 +19383,11 @@ function renderAnalysisCard(a) {
     const smCnt     = (t.social_profile_count || 0);
     const smTag     = smCnt > 0 ? ` <span class="scen-tag" style="color:var(--data);border-color:rgba(61,143,188,.5)" title="${smCnt} social media profile${smCnt!==1?'s':''} discovered (LinkedIn, maigret, etc.)">SM</span>` : '';
     const liUrl     = safeUrl(t.linkedin_url || '');
+    const liFp      = _socUrlIsFp(liUrl);
     const liTitle   = t.linkedin_job_title ? esc(t.linkedin_job_title) : '';
     const liEmployer= t.linkedin_employer  ? esc(t.linkedin_employer)  : '';
     const liLabel   = [liTitle, liEmployer].filter(Boolean).join(' @ ') || 'LinkedIn';
-    const liTag     = liUrl ? ` <a class="scen-tag li-tag" href="${liUrl}" target="_blank" rel="noopener noreferrer" title="LinkedIn: ${liLabel}">&#x1F517; LI${liTitle ? ': ' + liTitle : ''}</a>` : '';
+    const liTag     = (liUrl && !liFp) ? ` <a class="scen-tag li-tag" href="${liUrl}" target="_blank" rel="noopener noreferrer" title="LinkedIn: ${liLabel}">&#x1F517; LI${liTitle ? ': ' + liTitle : ''}</a>` : '';
     // The name is the row's handle on the person: WF10 scores them by graph label,
     // which is the same key the dossier looks up, so it opens the full record.
     // The name rides in a data attribute rather than inside the handler's quotes:
@@ -19528,7 +19703,7 @@ function _analysisExportDoc(a, mode) {
     const pe = t.personal_emails || [];
     if (pe.length) flags.push(_expTag(pe.length + ' personal email' + (pe.length !== 1 ? 's' : ''), ''));
     const liLabel = [t.linkedin_job_title, t.linkedin_employer].filter(Boolean).join(' @ ');
-    if (t.linkedin_url) flags.push(_expTag('LinkedIn' + (liLabel ? ': ' + liLabel : ''), ''));
+    if (t.linkedin_url && !_socUrlIsFp(t.linkedin_url)) flags.push(_expTag('LinkedIn' + (liLabel ? ': ' + liLabel : ''), ''));
     return `<tr>
       <td class="score ${sccls}">${esc(sc)}</td>
       <td><strong>${esc(t.name || '—')}</strong></td>
@@ -20791,7 +20966,7 @@ function _anTargetFlags(t) {
   const pe = t.personal_emails || [];
   if (pe.length) f.push(pe.length + ' personal email' + (pe.length !== 1 ? 's' : ''));
   const li = [t.linkedin_job_title, t.linkedin_employer].filter(Boolean).join(' @ ');
-  if (t.linkedin_url) f.push('LinkedIn' + (li ? ': ' + li : ''));
+  if (t.linkedin_url && !_socUrlIsFp(t.linkedin_url)) f.push('LinkedIn' + (li ? ': ' + li : ''));
   return f.join('; ');
 }
 
@@ -21383,11 +21558,18 @@ function buildDossierReport(d) {
   }
 
   // ── Online presence ───────────────────────────────────────────────────────
+  // Same accounts the card shows. A hidden false positive is not in the export;
+  // one the operator has revealed is, and the platform cell says so.
   const socRows = [];
-  if (soc.linkedin) socRows.push(['LinkedIn', '', '', soc.linkedin]);
-  if (soc.twitter)  socRows.push(['Twitter / X', '', '', soc.twitter]);
-  if (soc.github)   socRows.push(['GitHub', '', '', soc.github]);
-  (soc.other || []).forEach(p => socRows.push([p.platform || '', p.username || '', p.display_name || '', p.url || '']));
+  const socFpExport = _socialFpSet(id, soc);
+  _dossierSocialAccounts(soc).forEach(a => {
+    const on = socFpExport.has(_socFpKey(a.url));
+    if (on && !_showSocialFP) return;
+    socRows.push([
+      (a.platform || '') + (on ? ' (false positive)' : ''),
+      a.username || '', a.display_name || '', a.url || '',
+    ]);
+  });
   if (socRows.length) {
     sections.push({ key: 'social', title: 'Online Presence', blocks: [{ type: 'table',
       columns: ['Platform', 'Username', 'Display name', 'URL'], rows: socRows }] });

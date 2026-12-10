@@ -2177,6 +2177,7 @@ below is an inventory of the workflow files, not a manual import procedure:
 | `13-domain-recon.json` | Runs domain-level recon aggregation + FOFA/Shodan/Censys/BinaryEdge |
 | `14-tech-context-indexer.json` | Weekly CVE/MITRE context index |
 | `15-photo-verification.json` | Image verification webhook |
+| `37-social-fp.json` | `POST /webhook/social-fp` — mark or clear one enriched social account as a false positive on the open person. Writes `social_false_positives` on the Individual and, when the account is a graph node, `false_positive` on that `SocialProfile`. Ships **active**. After a pull, `sudo ./scripts/deploy_workflow.sh n8n-workflows/37-social-fp.json` |
 | `16-create-sketch.json` | Per-campaign sketch provisioning |
 | `17-list-campaigns.json` | Reads the shared campaign registry |
 | `18-save-campaigns.json` | Merge-upserts the shared campaign registry |
@@ -2602,6 +2603,8 @@ node scripts/smoke_frontend_notifications.js   # header ticker
 node scripts/smoke_frontend_context_budget.js  # Prompt-tab turn budgeting
 node scripts/smoke_frontend_domain_creds.js    # Credential & Breach Exposure: attribution, mask/reveal, expansion
 node scripts/smoke_frontend_super_enrich.js    # Super-Enrich result rendering
+node scripts/smoke_frontend_social_fp.js       # Dossier social-account false positive
+python3 scripts/smoke_social_fp.py             # WF37 social-account false positive
 node scripts/smoke_frontend_infra_opsec.js     # Infrastructure tab, every sidecar call stubbed
 node scripts/smoke_frontend_active.js          # Active tab Site Clone and EyeWitness
 node scripts/smoke_frontend_oos.js             # out-of-scope marks
@@ -2695,6 +2698,7 @@ SPOTTER/
 │   ├── 13-domain-recon.json               # Domain recon + FOFA/Shodan/Censys/BinaryEdge + open cloud buckets
 │   ├── 14-tech-context-indexer.json       # Weekly CVE/MITRE context index
 │   ├── 15-photo-verification.json         # Image verification webhook
+│   ├── 37-social-fp.json                  # Mark one enriched social account as a false positive
 │   ├── 16-create-sketch.json              # Per-campaign sketch provisioning
 │   ├── 17-list-campaigns.json             # Read the shared campaign registry
 │   ├── 18-save-campaigns.json             # Merge-upsert the shared campaign registry

@@ -361,6 +361,8 @@ class Tools:
 
             elif ttype == "socialprofile" or elabel == "HAS_PROFILE":
                 social_profiles.append({
+                    "id":            tgt.get("id"),
+                    "false_positive": str(tprops.get("false_positive")).strip().lower() in ("true", "1", "yes"),
                     "platform":     tprops.get("platform"),
                     "username":     tprops.get("username"),
                     "url":          tprops.get("url"),
@@ -528,6 +530,35 @@ class Tools:
         linked_in = ind_props.get("social_linkedin")
         twitter   = ind_props.get("social_twitter")
         github    = ind_props.get("social_github")
+        linkedin_id = twitter_id = github_id = None
+
+        def _soc_fp_key(url):
+            u = str(url or "").strip()
+            if not u:
+                return ""
+            u = u.split("#", 1)[0].strip()
+            if u.endswith("/"):
+                u = u[:-1]
+            return u.lower()
+
+        def _soc_fp_list(v):
+            if isinstance(v, list):
+                raw = v
+            elif isinstance(v, str) and v.strip():
+                try:
+                    parsed = json.loads(v)
+                except Exception:
+                    parsed = [v]
+                raw = parsed if isinstance(parsed, list) else []
+            else:
+                raw = []
+            out, seen = [], set()
+            for entry in raw:
+                k = _soc_fp_key(entry)
+                if k and k not in seen:
+                    seen.add(k)
+                    out.append(k)
+            return out
 
         # Also surface from HAS_PROFILE nodes
         other_profiles = []
@@ -535,24 +566,42 @@ class Tools:
             plat = (sp.get("platform") or "").lower()
             if plat == "linkedin" and not linked_in:
                 linked_in = sp.get("url")
+                linkedin_id = sp.get("id")
             elif plat in ("twitter", "x") and not twitter:
                 twitter = sp.get("url")
+                twitter_id = sp.get("id")
             elif plat == "github" and not github:
                 github = sp.get("url")
+                github_id = sp.get("id")
             else:
                 other_profiles.append({
+                    "id":          sp.get("id"),
                     "platform":    plat,
                     "username":    sp.get("username"),
                     "url":         sp.get("url"),
                     "display_name": sp.get("display_name"),
                     "followers":   sp.get("followers"),
+                    "false_positive": bool(sp.get("false_positive")),
                 })
+
+        false_positives = _soc_fp_list(ind_props.get("social_false_positives"))
+        seen_fp = set(false_positives)
+        for sp in social_profiles:
+            if sp.get("false_positive"):
+                k = _soc_fp_key(sp.get("url"))
+                if k and k not in seen_fp:
+                    seen_fp.add(k)
+                    false_positives.append(k)
 
         social = {
             "linkedin": linked_in,
             "twitter":  twitter,
             "github":   github,
+            "linkedin_id": linkedin_id,
+            "twitter_id": twitter_id,
+            "github_id": github_id,
             "other":    other_profiles,
+            "false_positives": false_positives,
         }
 
         # ── Credential section ────────────────────────────────────────────────

@@ -20,7 +20,7 @@ guide. `issues.md` tracks actionable open work. The repository skill under
 
 | Path | What lives there |
 |---|---|
-| `n8n-workflows/` | 36 active n8n workflow JSONs (WF01–WF36). The system's actual logic. |
+| `n8n-workflows/` | 37 active n8n workflow JSONs (WF01–WF37). The system's actual logic. |
 | `flowsint-custom/` | Custom Flowsint node types and the graph client. |
 | `frontend/` | Operator dashboard (`index.html`) + `nginx.conf`. Bind-mounted. |
 | `scripts/` | Deploy, ingest, enrichment, and smoke tests. |
