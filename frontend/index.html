@@ -8496,6 +8496,9 @@ function renderCard(d) {
   h += `<div class="arow">
     <button class="btn" id="ebtn" onclick="doEnrich('${eid}','${_elbl}')">Enrich</button>
     <span class="sp" id="esp"></span>
+    <button class="btn" id="sebtn" onclick="doSuperEnrich('${eid}','${_elbl}')"
+      title="Identity pivot for this person. Writes personal emails, phones, and social profiles back onto the dossier. Revealed passwords stay on this screen only.">Super-Enrich</button>
+    <span class="sp" id="sesp"></span>
     <button class="btn" onclick="doDossier()" title="Reload dossier data">Refresh</button>
     <button class="btn" id="pbtn" onclick="doPaths('${eid}')">Analyze attack paths</button>
     <span class="sp" id="psp"></span>
@@ -10560,10 +10563,12 @@ async function enrichSocialMediaTargets() {
 }
 
 /* ── Super-Enrich (WF27 identity pivot) ──────────────────────────────
-   Pivots 1-5 selected people from their corporate identity to their real-world
-   persona and correlates password reuse/format. One WF27 call per person; the
-   report renders in #se-dm. Any revealed password is shown from this run only and
-   is never written to the targets cache, localStorage, or a campaign export. */
+   Pivots a person from their corporate identity to their real-world persona
+   and correlates password reuse/format. Targets → Action fans out 1–5;
+   the open dossier runs the same call for that one person. One WF27 call
+   per person; the report renders in #se-dm. Any revealed password is shown
+   from this run only and is never written to the targets cache, localStorage,
+   or a campaign export. */
 const SUPER_ENRICH_MAX = 5;
 
 async function superEnrichSelected() {
@@ -10580,17 +10585,39 @@ async function superEnrichSelected() {
     return;
   }
 
-  const btn = document.getElementById('act-btn');
+  await _runSuperEnrich(targets, {
+    btn: document.getElementById('act-btn'),
+    spinId: 'tact-sp',
+    refresh: 'targets',
+  });
+}
+
+/* The dossier card's Super-Enrich button. Same WF27 call as the Targets
+   action, for the one person on screen. */
+async function doSuperEnrich(eid, elbl) {
+  const id = String(eid || '').trim();
+  const label = String(elbl || '').trim();
+  if (!id && !label) { toast('No dossier subject to Super-Enrich', 'inf'); return; }
+  await _runSuperEnrich([{ id, label }], {
+    btn: document.getElementById('sebtn'),
+    spinId: 'sesp',
+    refresh: 'dossier',
+  });
+}
+
+async function _runSuperEnrich(targets, opts) {
+  opts = opts || {};
+  const btn = opts.btn || null;
   if (btn) btn.disabled = true;
-  ss('tact-sp');
+  if (opts.spinId) ss(opts.spinId);
 
   const cd = _companyDomain();
   const reports = [];
   let done = 0, failed = 0;
   const failureReasons = [];
   try {
-    // One synchronous WF27 call per selected person. A JSON object body is
-    // mandatory so _scopeWebhookOpts injects sketch_id/campaign_id.
+    // One synchronous WF27 call per person. A JSON object body is mandatory
+    // so _scopeWebhookOpts injects sketch_id/campaign_id.
     await Promise.allSettled(targets.map(async target => {
       try {
         const payload = target.id
@@ -10619,18 +10646,21 @@ async function superEnrichSelected() {
 
     renderSuperEnrich(reports);
 
-    // The write-back folds the discovered identity onto each person; refetch so
-    // the roster and each dossier reflect it. Never cache the report — it can
-    // hold cleartext, and _targetsCache is persisted to localStorage.
+    // The write-back folds the discovered identity onto each person. Never
+    // cache the report — it can hold cleartext, and _targetsCache is
+    // persisted to localStorage.
     _targetsCache = null; localStorage.removeItem(targetsCacheKey());
-    loadTargets(true);
+    if (opts.refresh === 'targets') loadTargets(true);
+    // WF27 writes before it responds, so the open dossier can be re-read now.
+    // A failed call wrote nothing; leave the card as the operator left it.
+    if (opts.refresh === 'dossier' && done) await doDossier();
 
     const extra = failureReasons.length ? ` — ${failureReasons.join(' | ')}` : '';
     toast(`Super-Enrich complete — ${done} of ${targets.length}${failed ? `, ${failed} failed` : ''}${extra}`, done ? 'ok' : 'err');
   } catch(e) {
     toast('Super-Enrich failed: ' + e.message, 'err');
   } finally {
-    es('tact-sp');
+    if (opts.spinId) es(opts.spinId);
     if (btn) btn.disabled = false;
   }
 }
@@ -23946,7 +23976,7 @@ function _fxOffsiteRows(offsite, weakCount, blocks) {
       <span class="scen-tag tag-drill" role="button" tabindex="0" data-fx-row="${FX_OFFSITE}"
             title="${open ? 'Hide' : 'Show'} the addresses no identity claimed">offsite addresses<span class="tag-drill-car">${open ? '&#9662;' : '&#9656;'}</span></span>
       <span style="font-family:var(--mono);font-size:9px;">&nbsp;${addrs.size.toLocaleString()} address${addrs.size !== 1 ? 'es' : ''} &middot; no confirmed identity</span>
-      ${weakCount ? `<span style="font-family:var(--mono);font-size:9px;color:var(--warn);"> &middot; ${weakCount.toLocaleString()} appear${weakCount !== 1 ? '' : 's'} in someone's personal_emails but that person has not been super-enriched &mdash; run <strong>Super-Enrich</strong> from Targets to confirm and fold them in</span>` : ''}
+      ${weakCount ? `<span style="font-family:var(--mono);font-size:9px;color:var(--warn);"> &middot; ${weakCount.toLocaleString()} appear${weakCount !== 1 ? '' : 's'} in someone's personal_emails but that person has not been super-enriched &mdash; run <strong>Super-Enrich</strong> from their dossier, or from Targets, to confirm and fold them in</span>` : ''}
     </td>
     <td>${offsite.length.toLocaleString()}</td>
   </tr>`;
