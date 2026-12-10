@@ -16792,7 +16792,12 @@ function acloneHttrackBlob(f) {
 function acloneIsHttrackComment(f) {
   // Value only. Evidence repeats the stamp, so a combined blob does not end on it.
   const t = String((f && f.value) || '').replace(/\s+/g, ' ').trim();
-  return /^(mirrored from .+ by httrack website copier\b.*|\/?added by httrack|mirror and index made by httrack\b.*|thanks for using httrack website copier!?|={3,}\s*(?:end prologue|start epilogue)\s*={3,})$/i.test(t);
+  return /^(mirrored from .+ by httrack website copier\b.*|\/?added by httrack|\/?created by httrack website copier\b.*|mirror and index made by httrack\b.*|thanks for using httrack website copier!?|={3,}\s*(?:end prologue|start epilogue)\s*={3,})$/i.test(t);
+}
+
+function acloneIsHttrackRefresh(f) {
+  const t = String((f && f.value) || '').replace(/\s+/g, ' ').trim();
+  return /^refresh\s*=\s*0\s*;\s*url\s*=\s*(?:\.\/)?index\.html?\/?$/i.test(t);
 }
 
 function acloneIsHttrackMeta(f) {
@@ -16824,18 +16829,20 @@ function acloneDropHttrackFindings(findings) {
     const base = p.split('/').pop().toLowerCase();
     if (base === 'cookies.txt' && (blob.indexOf('httrack website copier cookie file') !== -1
         || blob.indexOf('netscape cookies') !== -1)) dropPath.add(p);
-    if (group.some(f => f && f.category === 'html_comment' && /^\/?added by httrack$/i.test(String(f.value || '').trim()))) {
-      injected.add(p);
-    }
+    if (group.some(f => {
+      if (!f || f.category !== 'html_comment') return false;
+      const v = String(f.value || '').replace(/\s+/g, ' ').trim();
+      return /^\/?added by httrack$/i.test(v) || /^\/?created by httrack website copier\b/i.test(v);
+    })) injected.add(p);
   });
   return list.filter(f => {
     if (!f || typeof f !== 'object') return false;
     const p = String(f.source_path || '');
     if (dropPath.has(p)) return false;
     if (f.category === 'html_comment' && acloneIsHttrackComment(f)) return false;
-    if (f.category === 'meta' && acloneIsHttrackMeta(f)) return false;
+    if (f.category === 'meta' && (acloneIsHttrackMeta(f) || acloneIsHttrackRefresh(f))) return false;
     if (injected.has(p) && f.category === 'meta'
-        && /^content-type\s*=\s*text\/html\s*;\s*charset\s*=/i.test(String(f.value || '').trim())) return false;
+        && /^content-type\s*=\s*text\/html\s*;\s*charset\s*=/i.test(String(f.value || '').replace(/\s+/g, ' ').trim())) return false;
     return true;
   });
 }
@@ -24901,7 +24908,6 @@ function renderDomainRecon(data) {
   const pplCounts     = data.org_people_counts     || {};
   const orgUnits    = data.org_units     || [];
   const orgMentions = data.org_mentions  || [];
-  const orgSite     = data.org_site      || {};
   const orgEdgar    = data.org_edgar     || {};
   const orgSource   = data.org_source || '';
   const orgRan      = 'org_source' in data;
@@ -25453,88 +25459,6 @@ function renderDomainRecon(data) {
       </div>` : ''}
     </div>` : '';
 
-    // ── Website intelligence ───────────────────────────────────────────────
-    /* The crawl's own report. `refused` is the headline number, not a footnote:
-       this crawler ignores robots.txt by design, so the scope lock is the only
-       thing keeping it off third parties and the operator should be able to see
-       it working. */
-    const siteRan = orgSources.some(p => p.provider === 'website');
-    /* WHICH KIND of empty, in place of the reassuring boilerplate. Printing
-       "Crawled the target's own site under the engagement's RoE" underneath
-       `Pages crawled 0` is what made a total transport failure read as a
-       completed crawl of a site with nothing on it. The message itself comes
-       from site_rag.SITE_EMPTY_MESSAGES and names the egress, because on an
-       unreachable target changing the egress is the operator's next move. */
-    const _siteKind = orgSite.empty_kind || '';
-    const _siteEmpty = _siteKind
-      ? `<div style="margin-top:7px;font-size:9px;line-height:1.5;color:${
-          (_siteKind === 'site_unreachable' || _siteKind === 'site_blocked')
-            ? 'var(--warn)' : 'var(--dim)'};">${
-          esc(orgSite.empty_message || `The crawl fetched no pages (${_siteKind}).`)}</div>`
-      : '';
-    const _cloneCta = (_siteKind === 'use_active_clone' || orgSite.backend_label === 'active-tab');
-    const siteHtml = _cloneCta ? `<div class="dr-card">
-      <div class="dr-card-title">Website Intelligence</div>
-      <div style="font-size:9px;line-height:1.6;color:var(--dim);max-width:720px;">${
-        esc(orgSite.empty_message || 'Live website crawling moved to the Active tab (Site Clone).')}</div>
-      <div class="obj-save-row" style="margin-top:8px;">
-        <button class="btn btn-p" type="button" onclick="acloneSendFromDomainRecon()">Open Active · Site Clone</button>
-      </div>
-    </div>` : siteRan ? `<div class="dr-card">
-      <div class="dr-card-title">Website Intelligence${_cardExpBtns('exportDrCard', 'org_site')}</div>
-      ${_orgRow('Pages crawled', esc(String(orgSite.pages_crawled ?? 0)))}
-      ${_orgRow('Indexed chunks', esc(String(orgSite.chunks_indexed ?? 0)))}
-      ${orgSite.chunks_translated != null && orgSite.chunks_translated !== ''
-        ? _orgRow('Chunks translated', esc(String(orgSite.chunks_translated))) : ''}
-      ${orgSite.backend ? _orgRow('Fetched by',
-          esc(orgSite.backend_label || 'tavily')
-          + (orgSite.provider_credits
-             ? ` \u00b7 ~${esc(String(orgSite.provider_credits))} credits` : '')) : ''}
-      ${orgSite.pages_failed ? `<div class="dr-row">
-          <span class="dr-lbl">Unreadable</span>
-          <span class="dr-val" style="font-size:9px;">${esc(String(orgSite.pages_failed))}
-            ${_ovfChip('dr', {
-              title: `Pages the fetch could not read \u00b7 ${domain}`, noun: 'URLs',
-              columns: ['URL', 'Error'],
-              items: (orgSite.failed_sample || []).map(f => [f.url || '', f.error || '']),
-            }, { shown: 0, total: orgSite.pages_failed, noun: 'URLs' })}</span>
-        </div>` : ''}
-      ${orgSite.pages_refused ? `<div class="dr-row">
-          <span class="dr-lbl">Off-domain refused</span>
-          <span class="dr-val" style="font-size:9px;">${esc(String(orgSite.pages_refused))}
-            ${_ovfChip('dr', {
-              title: `Off-domain URLs refused \u00b7 ${domain}`, noun: 'URLs', layout: 'tags',
-              columns: ['URL'], items: _ovfStrItems(orgSite.refused_sample || []),
-            }, { shown: 0, total: orgSite.pages_refused, noun: 'URLs' })}</span>
-        </div>` : ''}
-      ${_siteEmpty || (orgSite.backend
-        /* The note below is a claim about HOW the pages were fetched, so it
-           has to follow the backend that fetched them. On the Tavily backends
-           the built-in wording is simply untrue \u2014 the requests did not
-           leave from this deployment, and this crawl did not choose what to
-           read. Leaving it would have the card assert a property of the crawl
-           that no longer holds, the same failure class the empty_kind
-           machinery exists to fix. */
-        ? `<div style="margin-top:7px;font-size:9px;color:var(--dim);line-height:1.5;">
-        Fetched through <strong>Tavily</strong>, so the requests reaching the site
-        came from <strong>Tavily's IP addresses</strong>, not this deployment's
-        egress \u2014 the client's logs will not show this engagement.
-        <strong>Coverage may be lower</strong> than the built-in crawler's: Tavily
-        will not read what Googlebot cannot, and a page it withholds looks the
-        same here as one that does not exist. Every URL returned was re-checked
-        against this domain and its subdomains before anything was indexed.
-      </div>`
-        : `<div style="margin-top:7px;font-size:9px;color:var(--dim);line-height:1.5;">
-        Crawled the target's own site under the engagement's RoE. <strong>robots.txt
-        Disallow rules are not applied</strong> \u2014 only its <code>Sitemap:</code>
-        directive is used. The crawler is locked to this domain and its subdomains;
-        everything else is refused before it is fetched.
-      </div>`)}
-      ${orgSite.chunks_indexed ? `<div style="margin-top:6px;font-size:9px;color:var(--dim);line-height:1.5;">
-        Indexed for the <strong>Prompt</strong> tab \u2014 ask about this company and
-        answers cite the page they came from.</div>` : ''}
-    </div>` : '';
-
     orgHtml = `
       <details class="ti-collapse" open style="margin-top:14px;">
         <summary class="ti-section" style="margin-top:0;">
@@ -25547,7 +25471,7 @@ function renderDomainRecon(data) {
               ? `<span class="dr-tag" style="font-size:8px;color:var(--warn);" title="The Company custom type is not registered in Flowsint, so nothing was written to the graph. Run scripts/register_company_type.py --apply.">not in graph</span>` : ''}
           </span>
         </summary>
-        <div class="dr-grid" style="margin-top:8px;">${profileHtml}${edgarHtml}${peopleHtml2}${unitsHtml}${relatedHtml}${structHtml}${jobsHtml}${matchHtml}${officeHtml}${peopleHtml}${siteHtml}</div>
+        <div class="dr-grid" style="margin-top:8px;">${profileHtml}${edgarHtml}${peopleHtml2}${unitsHtml}${relatedHtml}${structHtml}${jobsHtml}${matchHtml}${officeHtml}${peopleHtml}</div>
       </details>`;
   }
 

@@ -106,6 +106,7 @@ def main() -> int:
           "is_eyewitness_zip rejects a bare CSV (not a zip)")
 
     with tempfile.TemporaryDirectory() as tmp:
+        os.chmod(tmp, 0o770)
         res = ew.parse_bytes(data, sketch_id="sk-test", screenshots_dir=tmp)
         websites = [n for n in res.nodes if n["entity_type"] == "Website"]
         ips = [n for n in res.nodes if n["entity_type"] == "IP"]
@@ -129,6 +130,10 @@ def main() -> int:
         # The PNG was actually written to disk.
         disk = os.path.join(tmp, "sk-test", os.path.basename(shot_rel))
         check(os.path.isfile(disk), "screenshot PNG written to the served dir")
+        check(os.stat(tmp).st_mode & 0o001,
+              "a 0770 screenshots root is made traversable for nginx")
+        check(os.stat(disk).st_mode & 0o004,
+              "the copied PNG is readable by nginx")
 
         ml_row = by_url.get("http://10.0.0.9/", {})
         check("cred one" in ml_row.get("default_creds", "")

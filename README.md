@@ -331,7 +331,8 @@ or `ew.db`, which the parser needs.
 button on Domain Recon and an organization card) queues those web targets. Review
 the list and start the scan. EyeWitness runs in its own container, one list at a
 time, up to 80 URLs. Respect OPSEC wraps the browser in proxychains with remote
-DNS. Upstream EyeWitness applies `--proxy-ip` to its header fetch only, so the
+DNS. Loopback stays off that proxy so ChromeDriver can listen on localhost.
+Upstream EyeWitness applies `--proxy-ip` to its header fetch only, so the
 scan does not pass that flag. A finished run is imported as `Website` nodes and
 the screenshots show on the **Web** tab. This is a live scan. The Ingest path
 above is still how an EyeWitness directory produced outside SPOTTER gets in.
@@ -364,7 +365,8 @@ task-runners container (`/data/screenshots`) and read-only into nginx
 (`/usr/share/nginx/screens`). Nginx serves it at **`/screenshots/`, behind the auth gate**
 — screenshots are client engagement data and never leave the session. The directory is
 git-ignored (only a `.gitkeep` is tracked) and must be writable by uid 1000 (the runner
-uid). After changing the mounts or `nginx.conf`, **recreate** (not just restart) the
+uid). The directory itself is mode `0755`: nginx runs as uid 101, and a `0770`
+root makes every card say the screenshot is missing. After changing the mounts or `nginx.conf`, **recreate** (not just restart) the
 `task-runners` and `spotter-ui` containers.
 
 Credential scanning (Titus/WF11) skips EyeWitness uploads on purpose — the `Default Creds`
@@ -868,12 +870,10 @@ it is removed.
   Partners — Example Spend Specialists` does not. hh.ru's non-matching employers
   land here too; they used to become `related` wholesale, so a wrong pick
   published a stranger's competitors as the target's group structure.
-* **Website Intelligence** — what the crawl did: pages fetched, chunks indexed,
-  and **how many off-domain URLs the scope lock refused**. That last number is
-  shown rather than buried, because this crawler ignores robots.txt by design
-  and scope is the only thing keeping it off third parties. When it fetched
-  nothing, the block says which kind of nothing — unreachable, blocked, or a
-  site that genuinely had no readable page — in place of the RoE note.
+* **Website crawl** — the Organization card lists the website provider’s status
+  (ok, unreachable, blocked) with the crawl’s own note. It does not include a
+  Website Intelligence block. Pages crawled, chunks indexed, and off-domain
+  refusals stay in the Domain Recon report export.
 * **SEC EDGAR** — the filed record: legal name, CIK, SIC industry, entity type,
   state of incorporation, tickers and exchanges, former names, registered address,
   EIN, and a link to the 10-K the data came from. Everything else on this card is

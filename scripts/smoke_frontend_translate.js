@@ -107,8 +107,8 @@ setTimeout(() => {
      'org description keeps the original');
   ok(html.includes('Chief Technology Officer'),
      'person title shows the translation');
-  ok(html.includes('Chunks translated'),
-     'website intelligence reports chunks_translated');
+  ok(!html.includes('Website Intelligence') && !html.includes('Chunks translated'),
+     'the Organization card does not include Website Intelligence');
   ok(html.includes('Information Security Engineer'),
      'open role shows the translation');
   ok(html.includes('Инженер информационной безопасности'),

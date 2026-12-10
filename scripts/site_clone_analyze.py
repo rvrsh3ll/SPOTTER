@@ -70,13 +70,21 @@ _HTTRACK_COMMENT_RE = re.compile(
     r"(?is)^(?:"
     r"mirrored from\b.+\bby httrack website copier\b.*"
     r"|/?added by httrack"
+    r"|/?created by httrack website copier\b.*"
     r"|mirror and index made by httrack\b.*"
     r"|thanks for using httrack website copier!?"
     r"|={3,}\s*(?:end prologue|start epilogue)\s*={3,}"
     r")$"
 )
+_HTTRACK_INJECTED_STAMP = re.compile(
+    r"(?is)^(?:/?added by httrack|/?created by httrack website copier\b.*)$"
+)
 _HTTRACK_CHARSET_META = re.compile(
     r"(?i)^content-type\s*=\s*text/html\s*;\s*charset\s*="
+)
+# HTTrack's generated index redirect. A delay, a different file, or a real URL stays.
+_HTTRACK_REFRESH_META = re.compile(
+    r"(?i)^refresh\s*=\s*0\s*;\s*url\s*=\s*(?:\./)?index\.html?/?$"
 )
 
 
@@ -181,6 +189,12 @@ def _is_httrack_charset_meta(f: dict[str, Any]) -> bool:
     return bool(_HTTRACK_CHARSET_META.match(_one_line(str(f.get("value") or ""))))
 
 
+def _is_httrack_refresh_meta(f: dict[str, Any]) -> bool:
+    if f.get("category") != "meta":
+        return False
+    return bool(_HTTRACK_REFRESH_META.match(_one_line(str(f.get("value") or ""))))
+
+
 def drop_httrack_findings(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Drop copier index rows, cookie-jar rows, and injected mirror stamps.
 
@@ -212,7 +226,7 @@ def drop_httrack_findings(findings: list[dict[str, Any]]) -> list[dict[str, Any]
             drop_paths.add(path)
         if any(
             f.get("category") == "html_comment"
-            and re.match(r"(?i)/?added by httrack$", _one_line(str(f.get("value") or "")))
+            and _HTTRACK_INJECTED_STAMP.match(_one_line(str(f.get("value") or "")))
             for f in group
         ):
             injected_paths.add(path)
@@ -223,8 +237,13 @@ def drop_httrack_findings(findings: list[dict[str, Any]]) -> list[dict[str, Any]
         path = str(f.get("source_path") or "")
         if path in drop_paths:
             continue
-        if _is_httrack_comment_finding(f) or _is_httrack_meta_finding(f):
+        if (
+            _is_httrack_comment_finding(f)
+            or _is_httrack_meta_finding(f)
+            or _is_httrack_refresh_meta(f)
+        ):
             continue
+        # The charset meta is only HTTrack's when the same file carries its stamp.
         if path in injected_paths and _is_httrack_charset_meta(f):
             continue
         kept.append(f)

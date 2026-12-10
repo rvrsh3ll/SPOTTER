@@ -744,7 +744,8 @@ services:
       # per-campaign subdir (/data/screenshots/<sketch_id>/). An ABSOLUTE host path,
       # not "../screenshots" — this container and spotter-ui (docker-compose.frontend.yml)
       # must mount the SAME directory: the runner writes it, spotter-ui serves it
-      # auth-gated at /screenshots/. It must be writable by uid 1000 (the runner uid);
+      # auth-gated at /screenshots/. It must be writable by uid 1000 (the runner uid)
+      # and mode 0755 so nginx (uid 101) can read the PNGs;
       # create it as `mkdir -p "$SPOTTER_HOME/screenshots" && chown 1000 …` before
       # first ingest, or the copy fails and only metadata lands. The bootstrap does
       # this for you.

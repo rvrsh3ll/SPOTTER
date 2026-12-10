@@ -40,6 +40,7 @@ from eyewitness_parser import (
     EyewitnessResult,
     _OCR_BUDGET,
     _make_shot_dir,
+    _nginx_can_read,
     attach_screenshot_ocr,
 )
 
@@ -228,8 +229,10 @@ def _write_shot(
         return ""
     out_name = _safe_shot_name(url, _ext_of(source_name, blob))
     try:
-        with open(os.path.join(shot_dir, out_name), "wb") as fh:
+        out_path = os.path.join(shot_dir, out_name)
+        with open(out_path, "wb") as fh:
             fh.write(blob)
+        _nginx_can_read(shot_dir, out_path)
     except Exception as exc:
         res.errors.append(f"Screenshot write failed for {url}: {exc}")
         return ""

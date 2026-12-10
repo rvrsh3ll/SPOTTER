@@ -86,6 +86,8 @@ def main():
         conf = (job / "proxychains.conf").read_text(encoding="utf-8")
         ok("proxy_dns" in conf and "10.0.0.8" in conf and "9050" in conf,
            "OPSEC writes a remote-DNS proxychains hop", conf)
+        ok("localnet 127.0.0.0/255.0.0.0" in conf and "localnet ::1/128" in conf,
+           "proxychains leaves ChromeDriver's localhost port unproxied", conf)
         ok((job / "urls.txt").read_text(encoding="utf-8").strip() == "https://example.com",
            "only the cleaned URL is written", (job / "urls.txt").read_text(encoding="utf-8"))
         ok("page source" not in str(missing) and "out" not in (missing.get("log_tail") or "x"),

@@ -185,8 +185,12 @@ step "Host directories written by uid 1000"
 for _dir in "$ROOT_DIR/ingest-staging" "$ROOT_DIR/screenshots"; do
     mkdir -p "$_dir"
     chown 1000:1000 "$_dir" || warn "could not chown $_dir to uid 1000 — chunked ingest and screenshot copy will fail until you do"
-    chmod 0770 "$_dir" || true
 done
+# ingest-staging stays private to the runner. screenshots must also be
+# traversable by nginx (uid 101). Mode 0770 makes the Web tab report
+# "screenshot missing" for PNGs that are on disk.
+chmod 0770 "$ROOT_DIR/ingest-staging" || true
+chmod 0755 "$ROOT_DIR/screenshots" || true
 ok "ingest-staging and screenshots exist and are owned by uid 1000"
 
 # ── 3. runners image ─────────────────────────────────────────────────────────

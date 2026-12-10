@@ -298,8 +298,10 @@ def _emit_rows(
                 if blob is not None:
                     out_name = _safe_shot_name(url)
                     try:
-                        with open(os.path.join(shot_dir, out_name), "wb") as fh:
+                        out_path = os.path.join(shot_dir, out_name)
+                        with open(out_path, "wb") as fh:
                             fh.write(blob)
+                        _nginx_can_read(shot_dir, out_path)
                         screenshot_url = (
                             f"/screenshots/{sketch_id or 'default'}/{out_name}"
                         )
@@ -392,6 +394,29 @@ def _emit_rows(
         )
 
 
+def _nginx_can_read(shot_dir: str, written: Optional[str] = None) -> None:
+    """Let the nginx worker open a screenshot the runner just wrote.
+
+    The screenshots root is created mode 0770 for uid 1000. nginx runs as
+    uid 101 and is not in that group, so stat() returns EACCES. The Web
+    card then says the screenshot is missing even though the PNG is there.
+    Other-execute on the directories is enough to open a known path; the
+    file itself must be other-readable.
+    """
+    if written:
+        try:
+            os.chmod(written, 0o644)
+        except OSError:
+            pass
+    for directory in (shot_dir, os.path.dirname(os.path.abspath(shot_dir))):
+        if not directory:
+            continue
+        try:
+            os.chmod(directory, (os.stat(directory).st_mode & 0o7777) | 0o005)
+        except OSError:
+            pass
+
+
 def _make_shot_dir(res: EyewitnessResult, screenshots_dir: Optional[str],
                    sketch_id: Optional[str]) -> Optional[str]:
     if not screenshots_dir:
@@ -399,6 +424,7 @@ def _make_shot_dir(res: EyewitnessResult, screenshots_dir: Optional[str],
     shot_dir = os.path.join(screenshots_dir, str(sketch_id or "default"))
     try:
         os.makedirs(shot_dir, exist_ok=True)
+        _nginx_can_read(shot_dir)
         return shot_dir
     except Exception as exc:
         res.errors.append(

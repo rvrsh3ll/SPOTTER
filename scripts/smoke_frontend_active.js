@@ -277,6 +277,45 @@ ok(htJob && htJob.finding_count === 2,
    'finding count excludes HTTrack rows', htJob && htJob.finding_count);
 ok(htJob && htJob.summary.meta === 1 && !htJob.summary.html_comment && htJob.summary.email === 1,
    'summary counts drop the copier rows', htJob && htJob.summary);
+const htCreated = w.acloneDropHttrackFindings([
+  { category: 'html_comment', severity: 'info', source_path: 'www.example.com/index.html',
+    value: "Created by HTTrack Website Copier/3.49-4 [XR&CO'2014]",
+    evidence: "Created by HTTrack Website Copier/3.49-4 [XR&CO'2014]" },
+  { category: 'html_comment', severity: 'info', source_path: 'www.example.com/index.html',
+    value: "Created by HTTrack Website Copier/3.49-4 [XR&amp;CO'2014]",
+    evidence: "Created by HTTrack Website Copier/3.49-4" },
+  { category: 'meta', severity: 'info', source_path: 'www.example.com/index.html',
+    value: 'Content-Type=text/html;charset=UTF-8', evidence: 'text/html;charset=UTF-8' },
+  { category: 'meta', severity: 'info', source_path: 'www.example.com/index.html',
+    value: 'Refresh=0; URL=index.html', evidence: '0; URL=index.html' },
+  { category: 'meta', severity: 'info', source_path: 'www.example.com/index.html',
+    value: 'Refresh=0;URL=./index.html', evidence: '0;URL=./index.html' },
+  { category: 'html_comment', severity: 'info', source_path: 'www.example.com/index.html',
+    value: 'keep this deployment note', evidence: 'keep this deployment note' },
+  { category: 'meta', severity: 'info', source_path: 'www.example.com/index.html',
+    value: 'description=Acme builds turbines', evidence: 'Acme builds turbines' },
+  { category: 'meta', severity: 'info', source_path: 'other.example.com/page.html',
+    value: 'Content-Type=text/html;charset=UTF-8', evidence: 'text/html;charset=UTF-8' },
+  { category: 'meta', severity: 'info', source_path: 'www.example.com/page.html',
+    value: 'Refresh=0; URL=login.html', evidence: '0; URL=login.html' },
+  { category: 'meta', severity: 'info', source_path: 'www.example.com/page.html',
+    value: 'Refresh=5; URL=https://example.com/go', evidence: '5; URL=https://example.com/go' },
+]);
+ok(htCreated.length === 5, 'Created by stamp, charset, and index refresh are hidden',
+   JSON.stringify(htCreated.map(f => f.value)));
+ok(!htCreated.some(f => /httrack/i.test(f.value)), 'Created by HTTrack comment is hidden');
+ok(!htCreated.some(f => f.source_path === 'www.example.com/index.html' && /content-type/i.test(f.value)),
+   'charset meta beside the Created by stamp is hidden');
+ok(!htCreated.some(f => /url\s*=\s*(?:\.\/)?index\.html/i.test(f.value)),
+   'zero-delay refresh to index.html is hidden');
+ok(htCreated.some(f => /deployment note/.test(f.value))
+   && htCreated.some(f => /turbines/.test(f.value)),
+   'real comment and description on the stamped page stay');
+ok(htCreated.some(f => f.source_path === 'other.example.com/page.html' && /content-type/i.test(f.value)),
+   'charset meta without a copier stamp stays');
+ok(htCreated.some(f => /login\.html/.test(f.value))
+   && htCreated.some(f => /https:\/\/example.com\/go/.test(f.value)),
+   'refresh to another page or a real url stays');
 
 section('Active tab layout');
 // Structure only. Do not sw('active') or acloneRender() here: both clear

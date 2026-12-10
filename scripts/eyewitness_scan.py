@@ -6,7 +6,8 @@ when the kill switch is on and no proxy is available. Upstream EyeWitness
 applies --proxy-ip to its header collector only; Chromium still connects
 directly. The scan is therefore wrapped in proxychains (proxy_dns) and
 --proxy-ip is not passed, so the browser and the header fetch share one hop
-and DNS is not resolved on the Docker resolver.
+and DNS is not resolved on the Docker resolver. Loopback stays off that
+proxy so ChromeDriver can accept Selenium on 127.0.0.1.
 
 Output is an EyeWitness multi-mode directory (Requests.csv, screens/).
 The parser in eyewitness_parser reads that directory. Page source stays
@@ -198,6 +199,14 @@ def _count_screens(out_dir: Path) -> int:
     return n
 
 
+def _csv_missing_reason(log_text: str, fallback: str) -> str:
+    """Name the ChromeDriver failure when the report was never written."""
+    low = log_text.lower()
+    if "can not connect to the service" in low and "chromedriver" in low:
+        return fallback + ". ChromeDriver did not accept a connection on localhost"
+    return fallback
+
+
 def _tail(text: str, limit: int = 1500) -> str:
     text = text.replace("\x00", "")
     if len(text) <= limit:
@@ -366,13 +375,19 @@ def run_scan(
         status, err = "cancelled", "cancelled"
         ok = False
     elif timed_out and screenshots == 0 and not has_csv:
-        status, err = "failed", "EyeWitness exceeded the time budget before it wrote a report"
+        status, err = "failed", _csv_missing_reason(
+            log_text, "EyeWitness exceeded the time budget before it wrote a report",
+        )
         ok = False
     elif proc.returncode not in (0, None) and not has_csv:
-        status, err = "failed", "EyeWitness exited %s before it wrote Requests.csv" % proc.returncode
+        status, err = "failed", _csv_missing_reason(
+            log_text, "EyeWitness exited %s before it wrote Requests.csv" % proc.returncode,
+        )
         ok = False
     elif not has_csv:
-        status, err = "failed", "EyeWitness did not write Requests.csv"
+        status, err = "failed", _csv_missing_reason(
+            log_text, "EyeWitness did not write Requests.csv",
+        )
         ok = False
     else:
         status, err = "done", ""

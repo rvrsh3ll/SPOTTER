@@ -440,7 +440,7 @@ ok(!/Organization &mdash;|Organization —/.test(noOrgHtml),
 ok(noOrgHtml.includes('DNS Records'), 'the rest of the recon still renders without it');
 
 /* ── 1b. phase-2 blocks ───────────────────────────────────────────────────── */
-section('people, units, website');
+section('people and units');
 ok(fullHtml.includes('People &amp; Positions') || fullHtml.includes('People & Positions'),
    'the People & Positions block renders');
 ok(fullHtml.includes('Dana Webb'), 'SERP people render');
@@ -499,31 +499,30 @@ ok(fullHtml.includes('Reseller Ltd'), 'a mere mention is shown...');
 ok(/merely reference|Also mentions/.test(fullHtml),
    '...and labelled as a mention, not a unit');
 
-ok(fullHtml.includes('Website Intelligence'), 'the Website Intelligence block renders');
-ok(/Off-domain refused/.test(fullHtml),
-   'the count of off-domain URLs the scope lock refused is surfaced');
-ok(/robots.txt\s*\n?\s*Disallow rules are not applied|Disallow rules are not applied/.test(fullHtml),
-   'the card states plainly that robots.txt Disallow is not honoured');
-ok(/locked to this domain/.test(fullHtml),
-   'and that the crawler is scope-locked, which is the actual safeguard');
+ok(!fullHtml.includes('Website Intelligence'),
+   'the Organization card does not include Website Intelligence');
+ok(!/Off-domain refused|Pages crawled|Indexed chunks/.test(fullHtml),
+   'crawl counts are not on the Organization card');
+ok(!/Disallow rules are not applied|locked to this domain/.test(fullHtml),
+   'the crawl scope note is not on the Organization card');
 
 const unreachHtml = render(SITE_UNREACHABLE);
+ok(!unreachHtml.includes('Website Intelligence'),
+   'an unreachable crawl does not add a Website Intelligence card');
 ok(unreachHtml.includes('NOT REACHED'),
-   'an unreachable target says so on the card, in place of a bare zero');
+   'the provider note still says the site was not reached');
 ok(unreachHtml.includes('socks5h://proxy.local:1080'),
    '...naming the egress, because changing it is the operator\'s next move');
 ok(!/Crawled the target's own site/.test(unreachHtml),
-   'the "we crawled it" boilerplate is GONE when nothing was crawled \u2014 printing '
-   + 'it under Pages crawled 0 is what made a total failure read as a finished run');
+   'the crawl RoE note is not on the Organization card');
 ok(/Website crawl<\/span>[\s\S]{0,120}unreachable/.test(unreachHtml),
    'the provider row reads "unreachable", not "no match"');
 ok(!/Website crawl<\/span>[\s\S]{0,120}no match/.test(unreachHtml),
    '...and never "no match", the status that means we looked and found nothing');
 ok(/color:var\(--warn\)[^>]*>\s*unreachable/.test(unreachHtml),
    '...in a colour of its own, not the same grey as "no match"');
-ok(fullHtml.includes("Crawled the target's own site"),
-   'a crawl that DID run still shows the RoE note \u2014 the check above is about '
-   + 'the empty case, not about deleting the note');
+ok(!fullHtml.includes("Crawled the target's own site"),
+   'a finished crawl does not put the RoE note on the Organization card');
 
 section('SEC EDGAR');
 ok(fullHtml.includes('SEC EDGAR'), 'the EDGAR block renders');
@@ -1045,29 +1044,16 @@ w.fetchJson = async (url, opts) => {
   ok(!/linkedin-tavily/.test(tavHtml),
      'and the raw provider key never reaches the card');
 
-  // The built-in backend must keep asserting the robots posture it really has.
-  ok(/robots.txt[\s\S]{0,40}Disallow rules are not applied/.test(tavHtml),
-     'the built-in crawl still states that Disallow is not applied');
-  ok(!/Tavily.s IP addresses/.test(tavHtml),
-     'and does not claim a third party fetched it');
+  ok(!/Website Intelligence|Disallow rules are not applied|Tavily.s IP addresses/.test(tavHtml),
+     'the Organization card does not include the crawl report');
 
-  // On a Tavily backend every clause of that note is false, so it must change.
   const tavSite = { ...FULL, org_site: { ...FULL.org_site, backend: 2,
                     backend_label: 'tavily-crawl', provider_credits: 6,
                     pages_failed: 2,
                     failed_sample: [{ url: 'https://www.example.test/a', error: '403 Forbidden' }] } };
   const backHtml = render(tavSite);
-  ok(!/Disallow rules are not applied/.test(backHtml),
-     'a Tavily-backed crawl does NOT claim SPOTTER ignored robots.txt');
-  ok(/Coverage may be lower/.test(backHtml),
-     'it warns that a Tavily crawl may quietly return fewer pages');
-  ok(/Tavily.s IP addresses/.test(backHtml),
-     'and that the requests came from Tavily, not this deployment');
-  ok(/tavily-crawl/.test(backHtml), 'the backend is named on the card');
-  ok(/Unreadable/.test(backHtml),
-     'pages the fetch could not read get their own row');
-  ok(/Off-domain refused/.test(backHtml),
-     'and are kept separate from the scope-lock refusals');
+  ok(!/Website Intelligence|tavily-crawl|Unreadable|Off-domain refused|Coverage may be lower/.test(backHtml),
+     'a Tavily-backed crawl still does not add Website Intelligence to the card');
 
   console.log(`\n${failures ? 'FAILED' : 'PASSED'}: ${checks - failures}/${checks} checks`);
   process.exit(failures ? 1 : 0);

@@ -343,6 +343,11 @@ def write_proxychains_conf(
     HTTP CONNECT host:port). That is socks5h semantics. strict_chain keeps
     a single listed hop. The hop in [ProxyList] is always a numeric IP
     (see resolve_proxy_endpoint).
+
+    Loopback is listed in localnet. EyeWitness reaches ChromeDriver on
+    127.0.0.1; sending that connect through the proxy makes Selenium fail
+    with "Can not connect to the Service" and the scan writes no
+    Requests.csv. Target addresses are not in this range.
     """
     path = job_dir / "proxychains.conf"
     typ = str(proxy.get("type") or "socks5").lower()
@@ -370,7 +375,10 @@ def write_proxychains_conf(
             "(compose DNS, not the target)\n" % (raw_host, hop)
         )
     path.write_text(
-        "%sstrict_chain\nproxy_dns\ntcp_read_time_out 15000\ntcp_connect_time_out 8000\n"
+        "%sstrict_chain\nproxy_dns\n"
+        "localnet 127.0.0.0/255.0.0.0\n"
+        "localnet ::1/128\n"
+        "tcp_read_time_out 15000\ntcp_connect_time_out 8000\n"
         "[ProxyList]\n%s %s %s%s\n" % (note, kind, hop_write, port, extra),
         encoding="utf-8",
     )

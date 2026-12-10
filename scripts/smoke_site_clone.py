@@ -332,6 +332,32 @@ page.write_text(
     "</body></html>\n",
     encoding="utf-8",
 )
+created = ht / "www.example.com" / "index.html"
+created.parent.mkdir()
+created.write_text(
+    "<!DOCTYPE html>\n"
+    "<!-- Created by HTTrack Website Copier/3.49-4 [XR&amp;CO'2014] -->\n"
+    "<html><head>\n"
+    "<meta http-equiv=\"Content-Type\" content=\"text/html;charset=UTF-8\" />\n"
+    "<meta http-equiv=\"Refresh\" content=\"0; URL=index.html\" />\n"
+    "<meta http-equiv=\"Refresh\" content=\"0;URL=./index.html\" />\n"
+    "<meta name=\"description\" content=\"Acme builds turbines\">\n"
+    "<meta http-equiv=\"Refresh\" content=\"0; URL=login.html\" />\n"
+    "<meta http-equiv=\"Refresh\" content=\"5; URL=https://example.com/go\" />\n"
+    "</head><body>\n"
+    "<!-- keep this deployment note -->\n"
+    "<p>ops@example.com</p>\n"
+    "</body></html>\n",
+    encoding="utf-8",
+)
+plain = ht / "other.example.com" / "page.html"
+plain.parent.mkdir()
+plain.write_text(
+    "<html><head>\n"
+    "<meta http-equiv=\"Content-Type\" content=\"text/html;charset=UTF-8\" />\n"
+    "</head><body><!-- site note --></body></html>\n",
+    encoding="utf-8",
+)
 ht_report = an.analyze_tree(ht, "https://example.com/")
 ht_blob = json.dumps(ht_report["findings"]).lower()
 ok("httrack" not in ht_blob and "winhttrack" not in ht_blob and "website mirror utility" not in ht_blob,
@@ -347,8 +373,33 @@ ok(any(f["category"] == "html_comment" and "staging" in f["value"].lower() for f
 ok(any(f["value"] == "info@example.com" for f in ht_report["findings"]),
    "real email stays")
 ok(not any(f["category"] == "meta" and f["value"].lower().startswith("content-type=")
+           and f["source_path"] == "example.com/index.html"
            for f in ht_report["findings"]),
    "injected charset meta is not a finding")
+created_rows = [f for f in ht_report["findings"] if f["source_path"] == "www.example.com/index.html"]
+ok(not any("httrack" in f["value"].lower() for f in created_rows),
+   "Created by HTTrack comment is not a finding")
+ok(not any(f["category"] == "meta" and f["value"].lower().startswith("content-type=")
+           for f in created_rows),
+   "charset meta beside the Created by stamp is not a finding")
+ok(not any(f["category"] == "meta" and f["value"].lower().startswith("refresh=")
+           and "index.html" in f["value"].lower() for f in created_rows),
+   "zero-delay refresh to index.html is not a finding")
+ok(any(f["category"] == "meta" and "acme builds turbines" in f["value"].lower() for f in created_rows),
+   "real description on the stamped page stays")
+ok(any(f["category"] == "html_comment" and "deployment note" in f["value"].lower() for f in created_rows),
+   "real comment on the stamped page stays")
+ok(any(f["value"] == "ops@example.com" for f in created_rows),
+   "real email on the stamped page stays")
+ok(any(f["category"] == "meta" and f["value"].lower().startswith("refresh=")
+       and "login.html" in f["value"].lower() for f in created_rows),
+   "refresh to another page stays")
+ok(any(f["category"] == "meta" and "https://example.com/go" in f["value"].lower() for f in created_rows),
+   "delayed refresh to a real url stays")
+ok(any(f["category"] == "meta" and f["value"].lower().startswith("content-type=")
+       and f["source_path"] == "other.example.com/page.html"
+       for f in ht_report["findings"]),
+   "charset meta without a copier stamp stays")
 stored = [
     {"category": "meta", "severity": "low", "source_path": "index.html",
      "value": "description=HTTrack is an easy-to-use website mirror utility. It allows you to download a World Wide website",
@@ -368,14 +419,53 @@ stored = [
      "value": "cookies.txt", "evidence": "# HTTrack Website Copier Cookie File Netscape cookies"},
     {"category": "phone", "severity": "low", "source_path": "cookies.txt",
      "value": "1999999999", "evidence": "TRUE / FALSE 1999999999"},
+    {"category": "html_comment", "severity": "info", "source_path": "www.example.com/index.html",
+     "value": "Created by HTTrack Website Copier/3.49-4 [XR&CO'2014]",
+     "evidence": "Created by HTTrack Website Copier/3.49-4 [XR&CO'2014]"},
+    {"category": "html_comment", "severity": "info", "source_path": "www.example.com/index.html",
+     "value": "Created by HTTrack Website Copier/3.49-4 [XR&amp;CO'2014]",
+     "evidence": "Created by HTTrack Website Copier/3.49-4"},
+    {"category": "meta", "severity": "info", "source_path": "www.example.com/index.html",
+     "value": "Content-Type=text/html;charset=UTF-8",
+     "evidence": "text/html;charset=UTF-8"},
+    {"category": "meta", "severity": "info", "source_path": "www.example.com/index.html",
+     "value": "Refresh=0; URL=index.html",
+     "evidence": "0; URL=index.html"},
+    {"category": "meta", "severity": "info", "source_path": "www.example.com/index.html",
+     "value": "Refresh=0;URL=./index.html",
+     "evidence": "0;URL=./index.html"},
+    {"category": "html_comment", "severity": "info", "source_path": "www.example.com/index.html",
+     "value": "keep this deployment note",
+     "evidence": "keep this deployment note"},
+    {"category": "meta", "severity": "info", "source_path": "www.example.com/index.html",
+     "value": "description=Acme builds turbines",
+     "evidence": "Acme builds turbines"},
+    {"category": "meta", "severity": "info", "source_path": "other.example.com/page.html",
+     "value": "Content-Type=text/html;charset=UTF-8",
+     "evidence": "text/html;charset=UTF-8"},
+    {"category": "meta", "severity": "info", "source_path": "www.example.com/index.html",
+     "value": "Refresh=0; URL=login.html",
+     "evidence": "0; URL=login.html"},
+    {"category": "meta", "severity": "info", "source_path": "www.example.com/index.html",
+     "value": "Refresh=5; URL=https://example.com/go",
+     "evidence": "5; URL=https://example.com/go"},
 ]
 kept = an.drop_httrack_findings(stored)
-ok(len(kept) == 1 and kept[0]["value"] == "info@example.com",
-   "stored report keeps only the real email", [(f["category"], f["value"][:60]) for f in kept])
+kept_keys = {(f["source_path"], f["value"]) for f in kept}
+ok(kept_keys == {
+    ("example.com/index.html", "info@example.com"),
+    ("www.example.com/index.html", "keep this deployment note"),
+    ("www.example.com/index.html", "description=Acme builds turbines"),
+    ("other.example.com/page.html", "Content-Type=text/html;charset=UTF-8"),
+    ("www.example.com/index.html", "Refresh=0; URL=login.html"),
+    ("www.example.com/index.html", "Refresh=5; URL=https://example.com/go"),
+}, "stored report drops the Created by stamp, its charset meta, and the index refresh",
+   sorted(kept_keys))
 scrubbed = an.scrub_httrack_analysis({"ok": True, "findings": stored, "finding_count": len(stored),
                                       "summary": {"meta": 2}})
-ok(scrubbed["finding_count"] == 1 and scrubbed["summary"] == {"email": 1},
-   "scrub rebuilds the summary", scrubbed["summary"])
+ok(scrubbed["finding_count"] == 6 and scrubbed["summary"] == {
+    "email": 1, "html_comment": 1, "meta": 4,
+}, "scrub rebuilds the summary", scrubbed["summary"])
 import site_rag  # noqa: E402
 rag_job = Path(tempfile.mkdtemp(prefix="spotter-httrack-rag-"))
 shutil.copytree(ht, rag_job / "mirror")
@@ -694,6 +784,8 @@ try:
     ok("proxy_dns" in conf_http and "strict_chain" in conf_http
        and "http 10.0.0.9 8080" in conf_http,
        "HTTP proxychains conf has proxy_dns and the flattened hop", conf_http)
+    ok("localnet 127.0.0.0/255.0.0.0" in conf_http and "localnet ::1/128" in conf_http,
+       "proxychains conf does not proxy loopback", conf_http)
     ok(p_http["label"] == "via HTTP proxy" and p_http["prefix"][0] == "/usr/bin/proxychains4",
        "HTTP plan label and prefix", (p_http["label"], p_http["prefix"]))
 
