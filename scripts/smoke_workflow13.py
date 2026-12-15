@@ -1487,6 +1487,63 @@ def main() -> None:
                     f"fofa_results rows must carry '{_k}' -- the card renders it",
                     _fr0)
 
+    # The card shows these facts per host. Assets reads the graph node for that
+    # host, so the same facts have to be on the Subdomain and the Service.
+    _fsubs = {n["properties"].get("fqdn"): n["properties"]
+              for n in fofa_state["nodes"] if n["node_type"] == "Subdomain"}
+    _www = _fsubs.get("www.example.com") or {}
+    assert_true("80" in str(_www.get("open_ports")),
+                "FOFA port 80 must land on the www subdomain the Assets tab reads", _www)
+    assert_true(_www.get("title") == "Example" and _www.get("server") == "Microsoft-IIS/10.0",
+                "FOFA title and server banner must be on the subdomain", _www)
+    assert_true(_www.get("os") == "windows" and _www.get("city") == "Ashburn",
+                "FOFA OS and city must be on the subdomain", _www)
+    assert_true(_www.get("ip") == "203.0.113.12" and _www.get("protocol") == "http",
+                "FOFA address and protocol must be on the subdomain", _www)
+    _bad = _fsubs.get("bad.example.com") or {}
+    assert_true(_bad.get("title") == "Junk" and _bad.get("os") == "linux",
+                "a FOFA host with no Technology node still keeps its host facts", _bad)
+    _fsvc = {n["properties"].get("ip"): n["properties"]
+             for n in fofa_state["nodes"] if n["node_type"] == "Service"}
+    _s12 = _fsvc.get("203.0.113.12") or {}
+    assert_true("www.example.com" in str(_s12.get("hostnames")),
+                "the FOFA service must carry the hostname, not an empty list", _s12)
+    assert_true(_s12.get("os") == "windows" and _s12.get("title") == "Example",
+                "the FOFA service must carry OS and title", _s12)
+    assert_true(_s12.get("protocol") == "tcp" and _s12.get("app_protocol") == "http",
+                "FOFA's application protocol must not overwrite the transport", _s12)
+    assert_true(_s12.get("host_id") == "dev-1",
+                "a FOFA hostname that is an AD computer must attach to that host", _s12)
+
+    # Assets does not read the recon cache. It reads WF05's asset_list, which
+    # has to copy these facts onto the host the operator opens.
+    _wf05_path = REPO_ROOT / "n8n-workflows" / "05-dossier-exporter.json"
+    _wf05 = json.loads(_wf05_path.read_text(encoding="utf-8"))
+    _wf05_code = next(n["parameters"]["pythonCode"] for n in _wf05["nodes"]
+                      if n.get("name") == "Compile Dossier")
+    _wf05_nodes = [{
+        "id": "dev-1", "nodeType": "device", "nodeLabel": "WWW01",
+        "nodeProperties": {"hostname": "WWW01", "dnshostname": "www.example.com",
+                           "ip": "203.0.113.10"},
+    }]
+    for _n in fofa_state["nodes"]:
+        _kind = {"Subdomain": "subdomain", "Service": "service", "WebAsset": "website"}.get(_n["node_type"])
+        if not _kind:
+            continue
+        _wf05_nodes.append({
+            "id": _n["id"], "nodeType": _n["node_type"], "nodeLabel": _n["label"],
+            "nodeProperties": _n["properties"], "_asset_kind": _kind,
+        })
+    _wf05_out = run_n8n_python_code(_wf05_code, [{"json": {"nds": _wf05_nodes, "rls": [], "format": "json"}}])
+    _wf05_assets = {a.get("name"): a for a in (_wf05_out[0]["json"].get("asset_list") or [])}
+    _www_row = _wf05_assets.get("www.example.com") or {}
+    assert_true(_www_row.get("title") == "Example" and "80" in str(_www_row.get("open_ports")),
+                "the Assets subdomain row must show the FOFA title and port", _www_row)
+    assert_true(any((o.get("title") == "Example" and str(o.get("port")) == "80")
+                    for o in ((_wf05_assets.get("WWW01") or {}).get("exposure") or [])),
+                "the AD host dossier must list the FOFA observation for its name",
+                _wf05_assets.get("WWW01"))
+
     # A thinner tier: the richest field set is refused, the ladder drops down and
     # still comes back with real data rather than an empty card.
     _tier0_bad, _t0_reqs, _ = run_smoke_case(

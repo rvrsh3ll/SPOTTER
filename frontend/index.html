@@ -9318,6 +9318,171 @@ let _assetRowsById = {};
 
 /* ── unified assets table: AD computers + scanned IPs + web / DNS / cloud /
    service attack surface (WF05 asset_list), each tagged with a Type column ── */
+/* The FOFA card lists host, IP:port, protocol, server, OS, location and title.
+   Assets reads the graph, which is a different record, so the same facts are
+   joined here from the asset row (after the next recon) and from the domain
+   recon cache the card is already showing. */
+function _normAssetHost(value) {
+  let v = String(value || '').trim().toLowerCase();
+  const scheme = v.indexOf('://');
+  if (scheme >= 0) v = v.slice(scheme + 3);
+  v = v.split('/')[0].split(':')[0].replace(/\.$/, '');
+  if (v.endsWith('$')) v = v.slice(0, -1);
+  return v;
+}
+
+function _fofaCampaignRecs() {
+  try {
+    const ac = getActiveCamp();
+    if (!ac || !ac.id) return [];
+    return getDomainRecons().filter(r => r && r.campaignId === ac.id);
+  } catch (e) { return []; }
+}
+
+function _fofaParentDomains() {
+  const s = new Set();
+  _fofaCampaignRecs().forEach(r => {
+    const d = _normAssetHost(r.domain);
+    if (d) s.add(d);
+  });
+  return s;
+}
+
+function _assetHostKeys(r) {
+  const keys = new Set();
+  if (!r) return keys;
+  const add = v => {
+    const n = _normAssetHost(v);
+    if (n) keys.add(n);
+  };
+  add(r.name); add(r.hostname); add(r.fqdn); add(r.dnshostname);
+  add(r.ip); add(r.host_ip);
+  const lead = String(r.name || '').match(/^(\d{1,3}(?:\.\d{1,3}){3})\b/);
+  if (lead) keys.add(lead[1]);
+  let hs = r.hostnames;
+  if (typeof hs === 'string' && hs.trim().charAt(0) === '[') {
+    try { hs = JSON.parse(hs); } catch (e) { hs = []; }
+  }
+  if (Array.isArray(hs)) hs.forEach(add);
+  return keys;
+}
+
+function _fofaLocLine(row) {
+  return [row.city, row.region, row.country].map(v => String(v || '').trim()).filter(Boolean).join(', ');
+}
+
+function _fofaRowMatches(keys, parents, row) {
+  const h = _normAssetHost(row && row.host);
+  const ip = String((row && row.ip) || '').trim();
+  if (h && keys.has(h)) return true;
+  if (ip && keys.has(ip)) return true;
+  // DC01 matches dc01.example.com when example.com is a recon domain.
+  // A bare label must not match every host under an unrelated parent.
+  if (h && h.includes('.')) {
+    const dot = h.indexOf('.');
+    const short = h.slice(0, dot);
+    const parent = h.slice(dot + 1);
+    if (short.length >= 2 && keys.has(short) && parents.has(parent)) return true;
+  }
+  return false;
+}
+
+function _obsFromFofa(row) {
+  return {
+    host: _normAssetHost(row.host),
+    ip: String(row.ip || '').trim(),
+    port: String(row.port || '').trim(),
+    protocol: String(row.protocol || '').trim(),
+    server: String(row.server || row.product || '').trim(),
+    os: String(row.os || '').trim(),
+    title: String(row.title || '').trim(),
+    location: row.location || _fofaLocLine(row),
+    link: String(row.link || '').trim(),
+  };
+}
+
+function _obsKey(o) {
+  return [o.ip, o.port, o.host, o.protocol, o.server, o.title, o.os, o.location]
+    .join('|').toLowerCase();
+}
+
+function _exposureForAsset(r, extraKeys) {
+  const keys = _assetHostKeys(r);
+  (extraKeys || []).forEach(k => {
+    const n = _normAssetHost(k);
+    if (n) keys.add(n);
+  });
+  const parents = _fofaParentDomains();
+  const out = [];
+  const seen = new Set();
+  const push = (o) => {
+    if (!o) return;
+    if (![o.port, o.protocol, o.server, o.os, o.title, o.location, o.link].some(Boolean)) return;
+    const k = _obsKey(o);
+    if (seen.has(k)) return;
+    seen.add(k);
+    if (out.length < 12) out.push(o);
+  };
+  const stored = r && Array.isArray(r.exposure) ? r.exposure : [];
+  stored.forEach(o => push(_obsFromFofa(o)));
+  _fofaCampaignRecs().forEach(rec => {
+    (rec.fofa_results || []).forEach(row => {
+      if (_fofaRowMatches(keys, parents, row)) push(_obsFromFofa(row));
+    });
+  });
+  return out;
+}
+
+function _assetRowForHost(hostname) {
+  const want = _normAssetHost(hostname);
+  if (!want) return null;
+  const list = (_targetsCache && _targetsCache.assets) || [];
+  return list.find(r => _assetHostKeys(r).has(want)) || null;
+}
+
+function _fofaSummary(obs) {
+  if (!obs.length) return '';
+  const line = o => [
+    o.port && o.protocol ? o.port + '/' + o.protocol : (o.port || o.protocol),
+    o.server, o.title, o.os, o.location,
+  ].filter(Boolean).join(' · ');
+  const first = line(obs[0]);
+  if (!first) return '';
+  return first + (obs.length > 1 ? '  +' + (obs.length - 1) : '');
+}
+
+function _detailHasFofa(detail, obs) {
+  const d = String(detail || '').toLowerCase();
+  if (!obs.length) return true;
+  return obs.every(o => ['server', 'title', 'os', 'location'].every(k =>
+    !o[k] || d.includes(String(o[k]).toLowerCase())));
+}
+
+function _fofaSectionHtml(obs) {
+  if (!obs.length) return '';
+  let html = '<div class="dev-dm-section">FOFA</div>';
+  obs.forEach(o => {
+    const host = o.host || o.ip || '';
+    const ipp = [o.ip, o.port].filter(Boolean).join(':');
+    const meta = [o.protocol, o.os, o.location].filter(Boolean).join(' · ');
+    html += '<div style="padding:4px 0 6px;border-top:1px solid rgba(37,43,58,.35);">';
+    if (host) html += `<div class="dev-dm-kv"><span class="dev-k">Host</span><span class="dev-v">${esc(host)}</span></div>`;
+    if (ipp) html += `<div class="dev-dm-kv"><span class="dev-k">IP:Port</span><span class="dev-v">${esc(ipp)}</span></div>`;
+    if (o.server) html += `<div class="dev-dm-kv"><span class="dev-k">Server</span><span class="dev-v">${esc(o.server)}</span></div>`;
+    if (o.title) html += `<div class="dev-dm-kv"><span class="dev-k">Title</span><span class="dev-v">${esc(o.title)}</span></div>`;
+    if (meta) html += `<div style="font-family:var(--mono);font-size:8px;color:var(--dim);padding:2px 0 0;">${esc(meta)}</div>`;
+    if (o.link) html += `<div class="dev-dm-kv"><span class="dev-k">Link</span><span class="dev-v">${esc(o.link)}</span></div>`;
+    html += '</div>';
+  });
+  return html;
+}
+
+function _fofaPortCount(obs) {
+  const seen = new Set();
+  obs.forEach(o => { if (String(o.port || '').trim()) seen.add(String(o.port)); });
+  return seen.size;
+}
+
 function renderAssetTable(list, cid) {
   _assetRowsById = {};
   (list || []).forEach(r => { if (r && r.id != null) _assetRowsById[r.id] = r; });
@@ -9327,7 +9492,7 @@ function renderAssetTable(list, cid) {
     switch (_assetSortCol) {
       case 'name':  av=(a.name||'').toLowerCase(); bv=(b.name||'').toLowerCase(); break;
       case 'type':  av=(a.type||'').toLowerCase(); bv=(b.type||'').toLowerCase(); break;
-      case 'ports': av=a.ports||0;                 bv=b.ports||0;                 break;
+      case 'ports': av=(a.ports||_fofaPortCount(_exposureForAsset(a))); bv=(b.ports||_fofaPortCount(_exposureForAsset(b))); break;
       default:      av=a.score||a.attack_score||0; bv=b.score||b.attack_score||0;
     }
     return _cmpDir(av, bv, _assetSortDir);
@@ -9407,6 +9572,12 @@ function renderAssetTable(list, cid) {
       const cc   = sc>=20?'c-hi':sc>=10?'c-md':'c-lo';
       const isHost = (r.type === 'HOST' || r.type === 'IP');
       const nm   = r.name || '';
+      const fofaObs = _exposureForAsset(r);
+      const fofaLine = _fofaSummary(fofaObs);
+      const detailPlain = isHost ? (r.os || '') : (r.detail || '');
+      const fofaExtra = (fofaLine && !_detailHasFofa(detailPlain, fofaObs))
+        ? `<div style="font-family:var(--mono);font-size:8px;color:var(--dim);padding-top:2px;word-break:break-word;">${esc(fofaLine)}</div>`
+        : '';
       let detailCell;
       if (isHost) {
         const risk = (r.os_risk || 'unknown');
@@ -9414,11 +9585,12 @@ function renderAssetTable(list, cid) {
           ? ` <span class="os-risk-pill risk-${risk}">${OS_RISK_LABEL[risk]||risk}</span>` : '';
         const dcPill = r.is_dc ? ` <span class="dc-badge">DC</span>` : '';
         const bits   = [esc(r.os||'—'), riskPill, dcPill].join('');
-        detailCell = bits;
+        detailCell = bits + fofaExtra;
       } else {
-        detailCell = r.detail ? esc(r.detail) : `<span style="color:var(--dim)">—</span>`;
+        detailCell = (r.detail ? esc(r.detail) : `<span style="color:var(--dim)">—</span>`) + fofaExtra;
       }
-      const portsCell = r.ports ? `<span style="color:var(--data)">${r.ports}</span>` : `<span style="color:var(--dim)">—</span>`;
+      const portN = r.ports || _fofaPortCount(fofaObs);
+      const portsCell = portN ? `<span style="color:var(--data)">${portN}</span>` : `<span style="color:var(--dim)">—</span>`;
       const isComp = !!compD[nm];
       const isOI   = !!oiD[nm];
       const isVal  = !!valD[nm];
@@ -9514,6 +9686,7 @@ function openAssetDetail(id) {
     html += _ddKV(label, String(v));
   });
   html += '</div>';
+  html += _fofaSectionHtml(_exposureForAsset(r));
   const cats = r.sensitive_categories;
   if (Array.isArray(cats) && cats.length) {
     html += '<div class="dev-dm-section">Sensitive categories</div>';
@@ -28995,6 +29168,15 @@ function openDeviceDossier(hostname, ddOverride) {
     });
     html += '</div>';
   }
+
+  const hostRow = _assetRowForHost(hostname) || _assetRowForHost(dd.hostname) || {
+    name: hostname,
+    hostname: dd.hostname || hostname,
+    ip: dd.ip || '',
+    dnshostname: dd.dnshostname || '',
+    exposure: dd.exposure,
+  };
+  html += _fofaSectionHtml(_exposureForAsset(hostRow, [hostname, dd.hostname, dd.dnshostname, dd.ip]));
 
   body.innerHTML = html;
 
