@@ -4,9 +4,10 @@ Developer context for work on this repo: what is in place on `dev`, how to
 validate it, and what is still open. Confirm anything you change against the
 code; this file is a snapshot, not a substitute for `README.md` or `INSTALL.md`.
 
-As of the commit that added this document, `origin/dev` was at `985cf38`
-(`feat(objectives): enrich domains for additional orgs and surface clone findings`).
-Update that tip commit in this intro when you land follow-up work.
+As of the commit that lets the Prompt tab read stored Site Clone findings
+(`get_site_clone`, `ask_company_website`), on top of `09cb5ce` (FOFA host facts
+on the matching Targets asset). Update that tip commit in this intro when you
+land follow-up work.
 
 Authoritative references:
 
@@ -96,8 +97,9 @@ Typical job, in order:
    `site_clone_ingest.ingest_findings()` once (see §3).
 11. **Prompt index** — WF32 then calls `site_rag.index_offline_tree()` on
     `mirror/`, recovered JS under `deobf/`, and OCR text, writing the
-    per-campaign `company_site__<sketch_id>` collection the Prompt tab already
-    queries. The target is not contacted again. Re-cloning one host replaces
+    per-campaign `company_site__<sketch_id>` collection. The Prompt tab searches
+    it with `ask_company_website` and lists findings with `get_site_clone`.
+    The target is not contacted again. Re-cloning one host replaces
     that host only. Indexing is fail-open and retried on later status polls.
 
 Cancel is supported. Job list is persisted on the campaign (including
@@ -200,16 +202,18 @@ A finished Site Clone already feeds some, but not all, downstream flows:
 | Destination | What arrives |
 |---|---|
 | Campaign sketch (`site_clone_ingest`) | Cloned site as a WebAsset (`{host} (clone)`); emails and names as `individual` nodes; secret-shaped JS hits as `credential` nodes (hash + mask only, never the raw value); JS endpoints as WebAssets (same-registrable also linked `FOUND_ON` to the clone and any existing `{domain} (web)` apex; external hosts stay separate, provenance `site-clone`, `deobfuscated` when recovered from JS); `generator=` meta as Technology |
-| Prompt tab | Offline tree indexed into `company_site__<sketch_id>` (HTML/text, recovered JS, OCR). Inventory and `search_intel` also list finished clone jobs, so sketch-ingested and job-card findings are visible in chat. Ask the Company Website uses the clone and does not contact the target again |
-| Active job card only (and campaign export) | Phones, HTML/JS comments, hidden form fields, documents, EXIF, links, sourcemaps, and other non-ingested categories |
+| Prompt tab | `get_site_clone` lists every stored finding, including phones, HTML/JS comments, hidden fields, documents, EXIF, links, and sourcemaps (`category=comments` is the comment list). `ask_company_website` searches the offline tree indexed into `company_site__<sketch_id>` (HTML/text, recovered JS, OCR, HTML comments). Neither call contacts the target |
+| Active job card (and campaign export) | The same findings, capped at the first 400 rows on the card. The Prompt tool reads `status.json` when the card is only that prefix |
 
 ### Known gaps (still true on current `dev`)
 
 - **WF13 recons one domain per run.** The org-card loop issues one webhook
   call per domain (capped at five). There is no single WF13 request that
   enriches a list of domains.
-- **Phones, comments, hidden fields, EXIF, and similar findings stay on the
-  job card.** They are not graph nodes.
+- **Phones, comments, hidden fields, EXIF, and similar findings are not graph
+  nodes.** The Prompt tab reads them with `get_site_clone` (WF32
+  `action=findings`). That action has to be deployed with the workflow or the
+  chat can only see the 400-row Active card.
 - **Ingested individuals are not auto-scored.** Newly written people and
   credentials show up in Targets / Dossier / Live Analysis only after a
   Targets refresh or a re-run of analysis.

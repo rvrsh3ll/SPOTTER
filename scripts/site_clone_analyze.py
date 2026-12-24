@@ -1210,6 +1210,271 @@ def open_clone_download(job_dir: str | Path, rel: str, *, download: bool) -> dic
     }
 
 
+# Prompt-tab reads. The Active card keeps 400 findings; the job's status.json
+# keeps the analyzer's full list (up to MAX_FINDINGS). Query that file so a
+# chat can list every comment, phone, or other category.
+_CLONE_ID = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+_CATEGORY_ALIASES = {
+    "": None,
+    "all": None,
+    "any": None,
+    "comments": frozenset({"html_comment", "js_comment"}),
+    "comment": frozenset({"html_comment", "js_comment"}),
+    "html_comments": frozenset({"html_comment"}),
+    "js_comments": frozenset({"js_comment"}),
+    "phones": frozenset({"phone"}),
+    "emails": frozenset({"email"}),
+    "secrets": frozenset({"js_secret"}),
+    "endpoints": frozenset({"js_endpoint"}),
+    "links": frozenset({"link"}),
+    "forms": frozenset({"form"}),
+    "metas": frozenset({"meta"}),
+    "names": frozenset({"name"}),
+}
+_FINDING_KEYS = (
+    "category", "severity", "usefulness", "value", "evidence",
+    "source_path", "source_line", "ocr", "deobfuscated", "deobfuscator",
+)
+
+
+def _clone_root(root: str | Path | None = None) -> Path:
+    if root:
+        return Path(root)
+    return Path(os.environ.get("SITE_CLONE_DATA") or "/data/clones")
+
+
+def _safe_clone_id(value: str) -> str:
+    text = str(value or "").strip()
+    return text if _CLONE_ID.match(text) else ""
+
+
+def _categories_for(category: str) -> set[str] | None:
+    key = str(category or "").strip().lower().replace(" ", "_").replace("-", "_")
+    if key in _CATEGORY_ALIASES:
+        aliases = _CATEGORY_ALIASES[key]
+        return None if aliases is None else set(aliases)
+    return {key} if key else None
+
+
+def _host_of(value: str) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if "://" not in text:
+        text = "https://" + text
+    try:
+        host = (urlparse(text).hostname or "").lower()
+    except ValueError:
+        return ""
+    if host.startswith("www."):
+        host = host[4:]
+    return host
+
+
+def _url_match(job_url: str, want: str) -> bool:
+    if not str(want or "").strip():
+        return True
+    left = str(job_url or "").strip().rstrip("/").lower()
+    right = str(want or "").strip().rstrip("/").lower()
+    if left and left == right:
+        return True
+    return bool(_host_of(left) and _host_of(left) == _host_of(right))
+
+
+def _load_status(path: Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _attach_ingested(status: dict[str, Any], job_dir: Path) -> None:
+    """status.json often leaves ingested null; the API merges ingested.json."""
+    current = status.get("ingested") if isinstance(status.get("ingested"), dict) else None
+    if current and current.get("ok"):
+        return
+    extra = _load_status(job_dir / "ingested.json")
+    if isinstance(extra, dict):
+        status["ingested"] = extra
+
+
+def _job_brief(status: dict[str, Any], job_id: str) -> dict[str, Any]:
+    analysis = status.get("analysis") if isinstance(status.get("analysis"), dict) else {}
+    ingested = status.get("ingested") if isinstance(status.get("ingested"), dict) else {}
+    rag = ingested.get("site_rag") if isinstance(ingested.get("site_rag"), dict) else {}
+    summary = analysis.get("summary") if isinstance(analysis.get("summary"), dict) else {}
+    return {
+        "job_id": str(status.get("job_id") or job_id),
+        "url": str(status.get("url") or ""),
+        "status": str(status.get("status") or ""),
+        "finding_count": int(analysis.get("finding_count") or 0),
+        "summary": {str(k): int(v) for k, v in summary.items() if isinstance(v, (int, float))},
+        "files_scanned": int(analysis.get("files_scanned") or 0),
+        "truncated": bool(analysis.get("truncated")),
+        "ingested_ok": bool(ingested.get("ok")),
+        "sketch_nodes": int(ingested.get("written") or 0),
+        "chunks_indexed": int(rag.get("chunks_indexed") or 0),
+        "collection": str(rag.get("collection") or ""),
+    }
+
+
+def _slim_finding(f: dict[str, Any], job_id: str, url: str) -> dict[str, Any]:
+    out: dict[str, Any] = {"job_id": job_id, "url": url}
+    for key in _FINDING_KEYS:
+        if key not in f or f.get(key) in ("", None, False):
+            continue
+        val = f.get(key)
+        if key in ("value", "evidence"):
+            val = scrub(str(val))[:MAX_EVIDENCE]
+        elif key == "source_path":
+            val = str(val)[:500]
+        elif key == "source_line":
+            try:
+                val = int(val)
+            except (TypeError, ValueError):
+                continue
+        out[key] = val
+    return out
+
+
+def _finished_status(status: dict[str, Any]) -> bool:
+    if str(status.get("status") or "") == "done":
+        return True
+    analysis = status.get("analysis") if isinstance(status.get("analysis"), dict) else {}
+    return bool(analysis.get("ok"))
+
+
+def query_clone_findings(
+    campaign_id: str,
+    *,
+    job_id: str = "",
+    url: str = "",
+    category: str = "",
+    query: str = "",
+    limit: int = 80,
+    offset: int = 0,
+    root: str | Path | None = None,
+) -> dict[str, Any]:
+    """Page findings from a campaign's stored clone jobs.
+
+    Reads ``status.json`` under the clone data directory. Does not contact
+    the target and does not return the mirror. Secret-shaped substrings in
+    value and evidence are masked again on the way out.
+    """
+    camp = _safe_clone_id(campaign_id)
+    if not camp:
+        return {"ok": False, "error": "campaign_id is required"}
+    base = _clone_root(root)
+    camp_dir = base / camp
+    if not camp_dir.is_dir():
+        return {
+            "ok": True,
+            "campaign_id": camp,
+            "jobs": [],
+            "findings": [],
+            "total": 0,
+            "offset": 0,
+            "limit": 0,
+            "returned": 0,
+            "note": "No site clone is stored for this campaign. The operator runs it from the Active tab.",
+        }
+
+    raw_job = str(job_id or "").strip()
+    wanted_job = _safe_clone_id(raw_job)
+    if raw_job and not wanted_job:
+        return {"ok": False, "error": "invalid job_id", "campaign_id": camp}
+    loaded: list[tuple[str, dict[str, Any]]] = []
+    if wanted_job:
+        job_dir = camp_dir / wanted_job
+        status = _load_status(job_dir / "status.json")
+        if status is None:
+            return {"ok": False, "error": "unknown job", "job_id": wanted_job, "campaign_id": camp}
+        _attach_ingested(status, job_dir)
+        loaded.append((wanted_job, status))
+    else:
+        try:
+            children = sorted(camp_dir.iterdir(), key=lambda p: p.name)
+        except OSError as exc:
+            return {"ok": False, "error": "could not read clone directory: %s" % type(exc).__name__}
+        for child in children:
+            if not child.is_dir() or not _safe_clone_id(child.name):
+                continue
+            status = _load_status(child / "status.json")
+            if status is not None:
+                _attach_ingested(status, child)
+                loaded.append((child.name, status))
+
+    finished = [(jid, st) for jid, st in loaded if _finished_status(st)]
+    url_q = str(url or "").strip()
+    chosen = [(jid, st) for jid, st in finished if _url_match(str(st.get("url") or ""), url_q)]
+    briefs = [_job_brief(st, jid) for jid, st in (chosen or finished)]
+    if url_q and not chosen:
+        return {
+            "ok": True,
+            "campaign_id": camp,
+            "jobs": briefs,
+            "category": str(category or "all"),
+            "query": url_q,
+            "findings": [],
+            "total": 0,
+            "offset": 0,
+            "limit": 0,
+            "returned": 0,
+            "note": "No finished clone matches that URL. Finished jobs for this campaign are listed in jobs.",
+        }
+
+    cats = _categories_for(category)
+    q = str(query or "").strip().lower()
+    try:
+        limit_n = int(limit or 80)
+    except (TypeError, ValueError):
+        limit_n = 80
+    limit_n = max(1, min(200, limit_n))
+    try:
+        offset_n = int(offset or 0)
+    except (TypeError, ValueError):
+        offset_n = 0
+    offset_n = max(0, offset_n)
+
+    matched: list[dict[str, Any]] = []
+    for jid, st in chosen:
+        analysis = st.get("analysis") if isinstance(st.get("analysis"), dict) else {}
+        raw = analysis.get("findings") if isinstance(analysis.get("findings"), list) else []
+        findings = drop_httrack_findings([f for f in raw if isinstance(f, dict)])
+        jurl = str(st.get("url") or "")
+        for f in findings:
+            cat = str(f.get("category") or "")
+            if cats is not None and cat not in cats:
+                continue
+            blob = " ".join(
+                str(f.get(k) or "") for k in ("category", "value", "evidence", "source_path")
+            ).lower()
+            if q and q not in blob:
+                continue
+            matched.append(_slim_finding(f, str(st.get("job_id") or jid), jurl))
+
+    page = matched[offset_n:offset_n + limit_n]
+    more = offset_n + len(page) < len(matched)
+    return {
+        "ok": True,
+        "campaign_id": camp,
+        "jobs": [_job_brief(st, jid) for jid, st in chosen],
+        "category": str(category or "all"),
+        "query": str(query or ""),
+        "total": len(matched),
+        "offset": offset_n,
+        "limit": limit_n,
+        "returned": len(page),
+        "findings": page,
+        "note": (
+            "Findings are paged. Pass offset=%d for the next page." % (offset_n + len(page))
+            if more else
+            "This is the last page. Indexed page text is a separate query (ask_company_website)."
+        ),
+    }
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("tree", help="path to the cloned site tree")

@@ -341,6 +341,19 @@ class _PageParser(HTMLParser):
             self._heading = None
             self.parts.append("\n")
 
+    def handle_comment(self, data):
+        # Visible page text used to drop <!-- --> entirely, so a Prompt query
+        # over the company-site index could not see an HTML comment. Copier
+        # stamps stay out; the analyzer's finding list is still the exhaustive
+        # comment inventory.
+        text = re.sub(r"\s+", " ", data or "").strip()
+        if len(text) < 4:
+            return
+        low = text.lower()
+        if "httrack" in low or "winhttrack" in low:
+            return
+        self.parts.append("\n[html-comment] " + text[:500] + " ")
+
     def handle_data(self, data):
         if self._in_ld:
             self._ld_buf.append(data)
@@ -1933,6 +1946,49 @@ def ask_site(question: str, sketch_id: str, n_results: int = 5,
             "score": h.get("score"),
         })
     return out
+
+
+def corpus_status(sketch_id: str, indexer: Any = None) -> Dict[str, Any]:
+    """How much cloned website text is indexed for this campaign."""
+    sk = str(sketch_id or "").strip()
+    col = collection_name(sk)
+    if not sk:
+        return {"ok": False, "error": "sketch_id required", "collection": col}
+    try:
+        if indexer is None:
+            from rag_indexer import RAGIndexer
+            indexer = RAGIndexer()
+        data = indexer._load_collection(col)  # noqa: SLF001 - read-only
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "ok": False,
+            "error": "could not read the website corpus: %s" % type(exc).__name__,
+            "sketch_id": sk,
+            "collection": col,
+        }
+    urls = sorted({
+        str((m or {}).get("url") or "")
+        for m in (data.get("metadatas") or [])
+        if isinstance(m, dict)
+    })
+    urls = [u for u in urls if u]
+    chunks = len(data.get("ids") or [])
+    return {
+        "ok": True,
+        "sketch_id": sk,
+        "collection": col,
+        "indexed_chunks": chunks,
+        "pages": len(urls),
+        "sample_urls": urls[:12],
+        "note": (
+            "Pass question to search these pages. HTML and JS comments are listed "
+            "by get_site_clone with category=comments. An empty collection means "
+            "Site Clone has not indexed this campaign yet."
+            if chunks else
+            "No indexed website content for this campaign. The operator runs "
+            "Site Clone from the Active tab. This collection is per campaign."
+        ),
+    }
 
 
 # ── offline Site Clone → Prompt-tab corpus ──────────────────────────────────

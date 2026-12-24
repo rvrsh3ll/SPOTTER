@@ -1775,10 +1775,73 @@ if block:
     ok("site-clone-api:7052" in text and "/raw/$1" in text,
        "clone downloads are streamed from the clone API", text)
 
+section("prompt query over stored findings")
+qroot = Path(tempfile.mkdtemp(prefix="spotter-clone-query-"))
+try:
+    job = qroot / "camp-1" / "sc-1"
+    job.mkdir(parents=True)
+    status = {
+        "job_id": "sc-1",
+        "campaign_id": "camp-1",
+        "url": "https://www.example.com/",
+        "status": "done",
+        "analysis": {
+            "ok": True,
+            "finding_count": 4,
+            "summary": {"html_comment": 2, "js_comment": 1, "email": 1},
+            "findings": [
+                {"category": "html_comment", "severity": "info", "value": "staging password is in vault",
+                 "evidence": "<!-- staging password is in vault -->", "source_path": "example.com/index.html"},
+                {"category": "html_comment", "severity": "info", "value": "Added by HTTrack",
+                 "evidence": "Added by HTTrack", "source_path": "example.com/index.html"},
+                {"category": "js_comment", "severity": "info", "value": "// TODO rotate the deploy key",
+                 "source_path": "example.com/app.js", "source_line": 12},
+                {"category": "email", "severity": "medium", "value": "ops@example.com",
+                 "source_path": "example.com/index.html"},
+            ],
+        },
+        "ingested": {"ok": True, "written": 2, "site_rag": {"ok": True, "chunks_indexed": 9,
+                     "collection": "company_site__sk"}},
+    }
+    (job / "status.json").write_text(json.dumps(status), encoding="utf-8")
+    listed = an.query_clone_findings("camp-1", url="https://example.com", category="comments", root=qroot)
+    ok(listed.get("ok") and listed.get("total") == 2, "comments skip the HTTrack stamp", listed.get("total"))
+    vals = " ".join(f.get("value") or "" for f in listed.get("findings") or [])
+    ok("staging password" in vals and "deploy key" in vals and "HTTrack" not in vals,
+       "both real comments are returned", vals)
+    ok(listed["jobs"][0]["chunks_indexed"] == 9, "job brief keeps the index size", listed["jobs"])
+    status["ingested"] = None
+    (job / "status.json").write_text(json.dumps(status), encoding="utf-8")
+    (job / "ingested.json").write_text(json.dumps(
+        {"ok": True, "written": 2, "site_rag": {"ok": True, "chunks_indexed": 9, "collection": "company_site__sk"}}
+    ), encoding="utf-8")
+    merged = an.query_clone_findings("camp-1", job_id="sc-1", category="comments", root=qroot)
+    ok(merged.get("total") == 2 and merged["jobs"][0]["chunks_indexed"] == 9,
+       "ingested.json supplies the index size when status.json omits it",
+       merged["jobs"][0].get("chunks_indexed") if merged.get("jobs") else merged)
+    page = an.query_clone_findings("camp-1", category="comments", limit=1, offset=0, root=qroot)
+    ok(page.get("returned") == 1 and page.get("total") == 2 and "offset=1" in page.get("note", ""),
+       "comment list is paged", page.get("note"))
+    other = an.query_clone_findings("camp-1", url="https://other.test", root=qroot)
+    ok(other.get("ok") and other.get("total") == 0 and other["jobs"][0]["url"].startswith("https://www.example.com"),
+       "a different host returns no findings and names the stored job", other.get("note"))
+    bad = an.query_clone_findings("../etc", root=qroot)
+    ok(bad.get("ok") is False and "campaign_id" in bad.get("error", ""),
+       "a campaign id cannot leave the clone directory", bad)
+    missing = an.query_clone_findings("camp-9", root=qroot)
+    ok(missing.get("ok") and missing.get("findings") == [] and "Active tab" in missing.get("note", ""),
+       "a campaign with no clone says where to run one", missing.get("note"))
+finally:
+    shutil.rmtree(qroot, ignore_errors=True)
+
 wf = json.loads((REPO / "n8n-workflows" / "32-site-clone.json").read_text(encoding="utf-8"))
 wf_code = next(n["parameters"]["pythonCode"] for n in wf["nodes"] if n["name"] == "Run Site Clone")
 ok('action == "files"' in wf_code and '"/jobs/%s/%s"' in wf_code and 'route = "preview"' in wf_code,
    "workflow 32 forwards list and preview to the clone API")
+ok('action == "findings"' in wf_code and "query_clone_findings" in wf_code,
+   "workflow 32 pages stored clone findings for the Prompt tab")
+ok('action == "corpus"' in wf_code and "corpus_status" in wf_code and "ask_site" in wf_code,
+   "workflow 32 searches the company-site index for the Prompt tab")
 wrapped = "def _n8n():\n" + "\n".join("    " + line for line in wf_code.splitlines()) + "\n"
 compile(wrapped, "wf32", "exec")
 ok(True, "workflow 32 python still compiles inside the n8n wrapper")

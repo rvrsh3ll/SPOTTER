@@ -13633,7 +13633,7 @@ function spotterDataInventory() {
           webSites.filter(s => s.ocr_text).length + ' with OCR text',
           'cached ' + (webCache.ts ? _fmtAge(webCache.ts) : 'unknown'),
         ].join(', ')
-      : 'No web inventory cached yet. Ingest an EyeWitness or GoWitness zip on the Ingest tab (the Context field is stored on each website). get_web_inventory loads it.',
+      : 'No web inventory cached yet. Ingest an EyeWitness or GoWitness zip on the Ingest tab, or finish an Active-tab EyeWitness scan (the Context field is stored on each website). get_web_inventory loads it from the sketch even when the Web tab has not been opened.',
   });
 
   items.push({
@@ -13655,7 +13655,7 @@ function spotterDataInventory() {
   const cloneDone = cloneJobs.filter(j => j.status === 'done');
   items.push({
     source: 'Site Clone (Active tab / WF32: HTTrack mirror, offline findings, sketch ingest, Prompt-tab company-site index)',
-    tool: 'search_intel; graph tools (search_entities / run_cypher); Open WebUI Ask the Company Website',
+    tool: 'get_site_clone; ask_company_website',
     status: cloneDone.length ? 'AVAILABLE' : (cloneJobs.length ? 'PENDING' : 'EMPTY'),
     detail: cloneDone.length
       ? cloneDone.slice(0, 8).map(j => {
@@ -13667,7 +13667,7 @@ function spotterDataInventory() {
             + (rag.ok && rag.chunks_indexed ? ', Prompt index ' + rag.chunks_indexed + ' chunks' : '');
         }).join('; ')
         + (cloneDone.length > 8 ? ' (+' + (cloneDone.length - 8) + ' more)' : '')
-        + '. Emails, names, JS secrets, JS endpoints and generator tech are written to the campaign sketch when ingest succeeds; phones, comments and other findings stay on the job card. Re-run Live Analysis or refresh Targets to score newly ingested people. Site Clone does not start Domain Recon by itself.'
+        + '. get_site_clone lists every finding, including HTML and JS comments (category=comments), phones, forms, links, secrets, endpoints, and OCR hits. ask_company_website searches the indexed page text. Emails, names, JS secrets, JS endpoints and generator tech are also sketch nodes when ingest succeeds. Re-run Live Analysis or refresh Targets to score newly ingested people. Site Clone does not start Domain Recon by itself.'
       : (cloneJobs.length
         ? (cloneJobs.length + ' clone job(s) still running or failed — Open findings appears on a finished job in the Active tab.')
         : 'No finished site clone for this campaign — the operator runs it from the Active tab.'),
@@ -13711,6 +13711,7 @@ function spotterDataInventory() {
     status: ac && ac.sketchId ? 'AVAILABLE' : 'CHECK',
     detail: ac && ac.sketchId
       ? 'sketch ' + ac.sketchId
+        + '. Uploads and scans that write nodes live here: SharpHound/BloodHound, Cobalt Strike, Brute Ratel, Adaptix, Tuoni, PingCastle, nmap, Amass, CloudSchism, share ACLs, Nessus, Flare, EyeWitness/GoWitness websites, China recon, Russian corporate, and the site-clone entities named above. Call get_graph_schema for the labels this sketch holds. The ingest log is only this browser\'s upload history, so an empty log does not mean the sketch is empty.'
       : 'no sketch bound to this campaign — graph queries may read an empty or shared sketch',
   });
 
@@ -14293,20 +14294,23 @@ async function _toolSearchIntel(args) {
 
   const cloneJobs = (typeof acloneGetJobs === 'function') ? acloneGetJobs() : [];
   const cloneDone = cloneJobs.filter(j => j.status === 'done');
+  let clonePrefix = false;
   if (cloneDone.length) {
     cloneDone.slice(0, 8).forEach(j => {
+      const stored = Array.isArray(j.findings) ? j.findings : [];
+      if (Number(j.finding_count || 0) > stored.length) clonePrefix = true;
       const slim = {
         url: j.url, status: j.status, finding_count: j.finding_count,
         summary: j.summary, ingested: j.ingested,
-        findings: (j.findings || []).slice(0, 200).map(f => ({
+        findings: stored.map(f => ({
           category: f && f.category, value: f && f.value,
           severity: f && f.severity, source_path: f && f.source_path,
         })),
       };
-      scan('site_clone[' + (j.url || j.id || 'job') + ']', 'search_intel', slim);
+      scan('site_clone[' + (j.url || j.id || 'job') + ']', 'get_site_clone', slim);
     });
   } else {
-    skipped.push('site_clone (no finished Site Clone job yet)');
+    skipped.push('site_clone (no finished Site Clone job in this browser — get_site_clone still reads the server copy)');
   }
 
   const tech = _activeTechIntel();
@@ -14356,7 +14360,7 @@ async function _toolSearchIntel(args) {
   const bySource = {};
   hits.forEach(h => { bySource[h.source] = (bySource[h.source] || 0) + 1; });
 
-  return {
+  const out = {
     status: 'ok',
     query,
     total_hits: hits.length,
@@ -14365,9 +14369,18 @@ async function _toolSearchIntel(args) {
     stores_scanned: scanned,
     stores_unavailable: skipped,
     note: hits.length
-      ? 'Each hit names the tool that returns the full record — call it for detail.'
-      : 'No scanned local record contains that string. The AD graph is separate: try search_entities or run_cypher. Any store listed in stores_unavailable has not been collected yet — tell the operator which tab produces it rather than saying you have no access.',
+      ? 'Each hit names the tool that returns the full record — call it for detail. A site-clone hit is a keyword match on the Active card; get_site_clone lists a category (category=comments for HTML and JS comments) and ask_company_website searches indexed page text. Uploads that became sketch nodes are get_graph_schema / run_cypher. EyeWitness and GoWitness are get_web_inventory.'
+      : 'No scanned local record contains that string. Call get_graph_schema before concluding an upload is missing — SharpHound, nmap, Amass, PingCastle, CloudSchism, C2 logs, Nessus, Flare, EyeWitness websites, and site-clone entities are sketch nodes. Clone findings that are not nodes (comments, phones, forms, links) are get_site_clone. Indexed page text is ask_company_website. A store listed in stores_unavailable has not been collected in this browser — name the tab that produces it.',
   };
+  if (cloneDone.length) {
+    out.site_clone = {
+      jobs: cloneDone.length,
+      card_is_prefix: clonePrefix,
+      list_with: 'get_site_clone',
+      page_text_with: 'ask_company_website',
+    };
+  }
+  return out;
 }
 
 /* Vulnerability scanner findings (Nessus ingest → WF25), from the cache the Tech
@@ -14501,6 +14514,240 @@ async function _toolWebInventory(args) {
   return out;
 }
 
+/* Site-clone finding categories. Mirrors scripts/site_clone_analyze.py. */
+function _cloneCategorySet(category) {
+  const key = String(category || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  const aliases = {
+    '': null, all: null, any: null,
+    comments: ['html_comment', 'js_comment'],
+    comment: ['html_comment', 'js_comment'],
+    html_comments: ['html_comment'],
+    js_comments: ['js_comment'],
+    phones: ['phone'], emails: ['email'], secrets: ['js_secret'],
+    endpoints: ['js_endpoint'], links: ['link'], forms: ['form'],
+    metas: ['meta'], names: ['name'],
+  };
+  if (Object.prototype.hasOwnProperty.call(aliases, key)) {
+    return aliases[key] ? new Set(aliases[key]) : null;
+  }
+  return key ? new Set([key]) : null;
+}
+
+function _cloneHost(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  try {
+    const u = new URL(/^[a-z]+:/i.test(raw) ? raw : 'https://' + raw);
+    return String(u.hostname || '').toLowerCase().replace(/^www\./, '');
+  } catch (e) { return ''; }
+}
+
+function _cloneUrlMatch(jobUrl, want) {
+  const b = String(want || '').trim();
+  if (!b) return true;
+  const a = String(jobUrl || '').trim().replace(/\/+$/, '').toLowerCase();
+  const right = b.replace(/\/+$/, '').toLowerCase();
+  if (a && a === right) return true;
+  const ha = _cloneHost(a), hb = _cloneHost(right);
+  return !!(ha && ha === hb);
+}
+
+function _slimCloneFinding(f, job) {
+  if (!f || typeof f !== 'object') return null;
+  const row = {
+    job_id: job.id || '',
+    url: job.url || '',
+    category: f.category || '',
+    severity: f.severity || '',
+    value: String(f.value || '').slice(0, 240),
+    source_path: String(f.source_path || '').slice(0, 500),
+  };
+  if (f.evidence) row.evidence = String(f.evidence).slice(0, 240);
+  if (f.source_line) row.source_line = f.source_line;
+  if (f.ocr) row.ocr = true;
+  if (f.deobfuscated) row.deobfuscated = true;
+  return row;
+}
+
+/* The Active card keeps the first 400 findings. A larger finding_count means
+   the rest is only on the server, and get_site_clone has to ask WF32. */
+function _cloneCardIsPrefix(jobs) {
+  return (jobs || []).some(j => Number(j.finding_count || 0) > ((j.findings || []).length));
+}
+
+function _cloneFindingsFromCard(args) {
+  const jobs = ((typeof acloneGetJobs === 'function') ? acloneGetJobs() : [])
+    .filter(j => j && j.status === 'done');
+  const wantUrl = String(args.url || '').trim();
+  const wantId = String(args.job_id || '').trim();
+  let chosen = jobs.filter(j => !wantId || j.id === wantId);
+  chosen = chosen.filter(j => _cloneUrlMatch(j.url, wantUrl));
+  const cats = _cloneCategorySet(args.category || args.section || '');
+  const query = String(args.query || '').trim().toLowerCase();
+  const limit = Math.max(1, Math.min(200, parseInt(args.limit, 10) || 80));
+  const offset = Math.max(0, parseInt(args.offset, 10) || 0);
+  const briefs = (wantUrl && !chosen.length ? jobs : chosen).map(j => ({
+    job_id: j.id, url: j.url, status: j.status,
+    finding_count: j.finding_count || 0,
+    summary: j.summary || {},
+    chunks_indexed: ((j.ingested && j.ingested.site_rag) || {}).chunks_indexed || 0,
+  }));
+  if (wantUrl && !chosen.length) {
+    return {
+      ok: true, status: 'empty', source: 'active-card', jobs: briefs,
+      findings: [], total: 0, offset: 0, limit: 0, returned: 0,
+      note: 'No finished clone in this browser matches that URL.',
+    };
+  }
+  const matched = [];
+  chosen.forEach(j => {
+    (j.findings || []).forEach(f => {
+      if (!f) return;
+      if (cats && !cats.has(f.category)) return;
+      const blob = [f.category, f.value, f.evidence, f.source_path].join(' ').toLowerCase();
+      if (query && blob.indexOf(query) < 0) return;
+      const row = _slimCloneFinding(f, j);
+      if (row) matched.push(row);
+    });
+  });
+  const page = matched.slice(offset, offset + limit);
+  const more = offset + page.length < matched.length;
+  return {
+    ok: true,
+    status: matched.length || chosen.length ? 'ok' : 'empty',
+    source: 'active-card',
+    card_is_prefix: _cloneCardIsPrefix(chosen),
+    jobs: chosen.map(j => ({
+      job_id: j.id, url: j.url, status: j.status,
+      finding_count: j.finding_count || (j.findings || []).length,
+      summary: j.summary || {},
+      chunks_indexed: ((j.ingested && j.ingested.site_rag) || {}).chunks_indexed || 0,
+    })),
+    category: String(args.category || args.section || 'all'),
+    query: String(args.query || ''),
+    total: matched.length,
+    offset, limit, returned: page.length,
+    findings: page,
+    note: chosen.length
+      ? (more
+          ? ('Findings are paged. Pass offset=' + (offset + page.length) + ' for the next page.')
+          : 'This is the last page of the Active card. Indexed page text is ask_company_website.')
+      : 'No finished Site Clone job is in this browser. get_site_clone also reads the server copy when this card is empty.',
+  };
+}
+
+async function _toolSiteClone(args) {
+  args = args || {};
+  const ac = getActiveCamp();
+  const local = _cloneFindingsFromCard(args);
+  const needServer = !ac ? false : (local.card_is_prefix || !(local.jobs || []).length);
+  if (!needServer) return local;
+  try {
+    const data = await fetchJson(apiUrl('site-clone'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'findings',
+        campaign_id: ac.id,
+        sketch_id: ac.sketchId || '',
+        job_id: args.job_id || '',
+        url: args.url || '',
+        category: args.category || args.section || '',
+        query: args.query || '',
+        limit: args.limit,
+        offset: args.offset,
+      }),
+    });
+    if (!data || data.ok === false) {
+      return Object.assign({}, local, {
+        server_error: (data && data.error) || 'site clone findings query failed',
+        note: (local.note || '') + ' The server copy could not be read'
+          + ((data && data.error) ? ' (' + data.error + ').' : '.')
+          + ' Deploy WF32 if this action is unknown: sudo ./scripts/deploy_workflow.sh n8n-workflows/32-site-clone.json',
+      });
+    }
+    const total = Number(data.total || 0);
+    return Object.assign({ status: total || (data.jobs || []).length ? 'ok' : 'empty', source: 'server' }, data);
+  } catch (e) {
+    return Object.assign({}, local, {
+      server_error: e.message || 'site clone findings query failed',
+      note: (local.card_is_prefix
+        ? 'The Active card is only the first findings. The full list is on the server and this call could not read it (' + (e.message || 'request failed') + '). '
+        : 'No clone card is stored in this browser, and the server copy could not be read (' + (e.message || 'request failed') + '). ')
+        + 'Deploy WF32 if action=findings is not registered.',
+    });
+  }
+}
+
+async function _toolCompanySite(args) {
+  args = args || {};
+  const ac = getActiveCamp();
+  const question = String(args.question || args.query || '').trim();
+  const jobs = ((typeof acloneGetJobs === 'function') ? acloneGetJobs() : [])
+    .filter(j => j && j.status === 'done');
+  const local = jobs.map(j => {
+    const rag = (j.ingested && j.ingested.site_rag) || j.site_rag || {};
+    return {
+      url: j.url || '', job_id: j.id || '',
+      chunks_indexed: rag.chunks_indexed || 0,
+      pages: rag.pages || 0,
+      collection: rag.collection || '',
+      indexed: !!rag.ok,
+    };
+  });
+  if (!question) {
+    const chunks = local.reduce((n, j) => n + (j.chunks_indexed || 0), 0);
+    return {
+      status: chunks ? 'ok' : 'empty',
+      source: 'active-card',
+      sketch_id: ac && ac.sketchId || '',
+      jobs: local,
+      indexed_chunks: chunks,
+      note: chunks
+        ? 'Pass question to search the indexed pages. HTML and JS comments are get_site_clone category=comments.'
+        : 'No company-site index is recorded on a finished clone in this browser. Run Site Clone from the Active tab, then pass question to search it.',
+    };
+  }
+  if (!ac || !ac.sketchId) {
+    return {
+      status: 'empty',
+      error: 'This campaign has no sketch id, so the company-site index cannot be selected.',
+    };
+  }
+  try {
+    const data = await fetchJson(apiUrl('site-clone'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'corpus',
+        campaign_id: ac.id,
+        sketch_id: ac.sketchId,
+        question: question,
+        max_results: args.max_results || args.limit || 5,
+      }),
+    });
+    if (!data || data.ok === false) {
+      return {
+        status: 'empty',
+        error: (data && data.error) || 'company-site query failed',
+        jobs: local,
+        note: 'Deploy WF32 if action=corpus is unknown: sudo ./scripts/deploy_workflow.sh n8n-workflows/32-site-clone.json',
+      };
+    }
+    return Object.assign({
+      status: (data.passages || []).length || data.indexed_chunks ? 'ok' : 'empty',
+      source: 'server',
+    }, data);
+  } catch (e) {
+    return {
+      status: 'empty',
+      error: e.message || 'company-site query failed',
+      jobs: local,
+      note: 'The indexed pages are on the server. This call could not reach WF32 action=corpus.',
+    };
+  }
+}
+
 /* Client-side tool table. Keys must match the tool names in SPOTTER_TOOLS. */
 const LOCAL_TOOLS = {
   get_campaign_context: _toolCampaignContext,
@@ -14508,6 +14755,8 @@ const LOCAL_TOOLS = {
   get_tech_intel:       _toolTechIntel,
   get_vulnerabilities:  _toolVulnerabilities,
   get_web_inventory:    _toolWebInventory,
+  get_site_clone:       _toolSiteClone,
+  ask_company_website:  _toolCompanySite,
   get_analysis:         _toolAnalysis,
   list_targets:         _toolListTargets,
   search_intel:         _toolSearchIntel,
@@ -14709,7 +14958,7 @@ const SPOTTER_TOOLS = [
     type: 'function',
     function: {
       name: 'search_intel',
-      description: 'Keyword sweep across ALL locally held campaign intelligence at once — OSINT recon, tech inventory, web screenshots (EyeWitness / GoWitness, including the Ingest Context note and OCR text), analysis records, target dossiers and the ingest log. Use it when you do not know which store holds a fact; each hit names the tool that returns the full record. Entities the operator marked Out of Scope or False Positive are already removed from what this returns.',
+      description: 'Keyword sweep across locally held campaign intelligence — OSINT recon, tech inventory, web screenshots (EyeWitness / GoWitness, including the Ingest Context note and OCR text), finished Site Clone findings on the Active card, analysis records, target dossiers and the ingest log. Use it when you do not know which store holds a fact; each hit names the tool that returns the full record. A site-clone hit is not the full list: call get_site_clone to list a category and ask_company_website to search indexed page text. Sketch nodes from uploads are not in this sweep — call get_graph_schema. Entities the operator marked Out of Scope or False Positive are already removed from what this returns.',
       parameters: {
         type: 'object',
         properties: {
@@ -14717,6 +14966,38 @@ const SPOTTER_TOOLS = [
           limit: { type: 'integer', description: 'Max hits (default 12)' },
         },
         required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_site_clone',
+      description: 'Findings from a finished Site Clone (Active tab, workflow 32). Lists HTML comments, JS comments, phones, emails, names, forms, hidden fields, links, meta tags, JS endpoints, masked secrets, sourcemaps, documents, EXIF, and OCR hits. category=comments returns HTML and JS comments. This reads the job stored on the server when the Active card is only a prefix, so use it to list a category rather than saying comments are outside the toolset. Page prose is ask_company_website, not this tool. Results are paged (limit up to 200); when total is greater than offset plus returned, call again with the next offset. An empty result means no finished clone for this campaign — the operator runs Site Clone from the Active tab.',
+      parameters: {
+        type: 'object',
+        properties: {
+          url:      { type: 'string',  description: 'Clone URL or host, e.g. https://example.com. Omit to read every finished clone in the campaign.' },
+          job_id:   { type: 'string',  description: 'Optional site-clone job id.' },
+          category: { type: 'string',  description: 'comments | html_comment | js_comment | phone | email | name | form | hidden_field | link | meta | js_endpoint | js_secret | sourcemap | document | exif | all. comments is HTML plus JS comments.' },
+          query:    { type: 'string',  description: 'Optional substring matched against the finding value, evidence, and path.' },
+          limit:    { type: 'integer', description: 'Page size, 1-200 (default 80).' },
+          offset:   { type: 'integer', description: 'Skip this many matches. Use the offset named in the previous page.' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'ask_company_website',
+      description: 'Search the indexed text of this campaign\'s Site Clone: page prose, recovered JavaScript, and OCR text, each passage citing its source_url. Use this for what the cloned site says. Do not use it to list every HTML or JS comment — that list is get_site_clone category=comments. Omit question to report how many chunks are indexed. An empty corpus means Site Clone has not indexed this campaign yet. This does not contact the target.',
+      parameters: {
+        type: 'object',
+        properties: {
+          question:    { type: 'string',  description: 'What to look up in the indexed pages. Omit to get index status only.' },
+          max_results: { type: 'integer', description: 'Passages to return, 1-8 (default 5).' },
+        },
       },
     },
   },
@@ -16134,7 +16415,7 @@ You assist authorized red team operators during legitimate, scoped engagements u
 
 ## Tools
 
-You have twenty tools, split between the graph (served by the n8n gateway) and the campaign intelligence stores held on the operator's workstation (OSINT recon, technology inventory, vulnerability scan findings, web screenshots, analysis records, target dossiers). Both are equally reachable — the tool call is the only way to read either. Each tool's own schema carries its arguments and its caveats; read them there rather than expecting a second copy here.
+The tools in this request cover the campaign graph and every imported store: OSINT recon, technology inventory, vulnerability scans, EyeWitness and GoWitness screenshots, Site Clone findings, the indexed text of a cloned site, analysis records, and target dossiers. A file the operator uploaded, a scan, a clone, or a screenshot run is in one of those stores. Call the tool named in the inventory. Do not answer that imported data is outside your toolset. Each tool's own schema carries its arguments and its caveats.
 
 You MUST call a tool before answering any question about specific users, groups, computers, AD permissions, OSINT findings, breaches, technologies or analysis output. Never guess or hallucinate entity details, and never claim you cannot access campaign data — consult the live inventory above, then call the matching tool. If a store is genuinely EMPTY, name the tab/workflow that fills it.
 
@@ -16145,7 +16426,9 @@ The tools are supplied through the function-calling interface. Invoke them direc
 - External / internet-facing / OSINT question (domains, subdomains, certificates, exposed ports, breaches, leaked credentials, company profile) → get_osint_recon
 - Software, OS versions, EOL, CVEs inferred from an inventory → get_tech_intel
 - Scanner findings, "what is exploitable", CVEs confirmed on a specific host, patch priority → get_vulnerabilities
-- Web screenshots from EyeWitness or GoWitness (page title, technologies, the Ingest-tab Context note, OCR text) → get_web_inventory
+- Web screenshots from EyeWitness or GoWitness (page title, technologies, the Ingest-tab Context note, OCR text), including a finished Active-tab EyeWitness scan → get_web_inventory
+- Site Clone findings (HTML/JS comments, phones, forms, hidden fields, links, emails, secrets, JS endpoints, sourcemaps, EXIF, OCR) → get_site_clone. category=comments lists the comments. What the cloned pages say → ask_company_website
+- Uploaded or scanned data that became sketch nodes (SharpHound/BloodHound, Cobalt Strike, Brute Ratel, Adaptix, Tuoni, PingCastle, nmap, Amass, CloudSchism, share ACLs, Nessus, Flare, China recon, Russian corporate, EyeWitness websites) → get_graph_schema, then run_cypher or the local tool named for that store. An empty ingest log is this browser's upload history only
 - "What did the analysis find", scored targets, scenarios → get_analysis
 - Roster / who is compromised / who has a beacon → list_targets
 - AD identities, groups, ACEs, sessions, attack paths → search_entities, get_dossier, get_attack_paths, run_cypher, get_graph_schema
@@ -16594,6 +16877,8 @@ function _toolBusyLabel(name) {
     get_analysis:         'Reading analysis records…',
     list_targets:         'Reading target dossiers…',
     search_intel:         'Searching all campaign intel…',
+    get_site_clone:       'Reading site-clone findings…',
+    ask_company_website:  'Searching the cloned site…',
     get_graph_schema:     'Reading graph schema…',
     find_kerberoastable:         'Finding kerberoastable accounts…',
     find_asrep_roastable:        'Finding AS-REP roastable accounts…',

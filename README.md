@@ -561,12 +561,14 @@ feature is **Site Clone**:
    only), JS endpoints as WebAssets (same-registrable endpoints also linked
    `FOUND_ON` to the clone and any existing `{domain} (web)` apex), and HTML
    generator meta as Technology. Phones, HTML/JS comments, hidden fields,
-   documents, EXIF and other categories stay on the Active job card (and in
-   campaign export) — they are not graph nodes. A finished clone does not
+   documents, EXIF and other categories are not graph nodes. The Prompt tab
+   reads them with `get_site_clone` (`category=comments` lists HTML and JS
+   comments) from the stored job, and reads the indexed pages with
+   `ask_company_website`. A finished clone does not
    start Domain Recon by itself. Newly ingested people and credentials appear
    in Targets / Dossier / Live Analysis after you refresh Targets or re-run
    analysis. The Prompt tab inventory and `search_intel` also list finished
-   clone jobs so the chat can see those findings.
+   clone jobs.
 
 The clone runs inside the `spotter-site-clone` container, not on the host. Output
 lands in `data/clones/<campaignId>/<jobId>/`. The raw HTTrack tree is
@@ -3387,7 +3389,10 @@ browser, so those tools execute client-side against the same stores the other ta
 | `get_vulnerabilities` | Nessus scan findings: severity picture, findings ranked by priority, public exploit availability, per-host risk | WF25 cache |
 | `get_analysis` | Scored human/device targets, the three cited avenues (or a gap), breach + credential intel, attack surface | WF10 records |
 | `list_targets` | Individual and computer dossiers plus operator annotations (compromised / of-interest / hidden) | WF05 cache |
-| `search_intel` | Keyword sweep across every local store at once | all caches |
+| `get_web_inventory` | EyeWitness and GoWitness websites: URL, title, technologies, the Ingest Context note, OCR text. A finished Active-tab EyeWitness scan lands in the same store | WF26 |
+| `get_site_clone` | Site Clone findings, including HTML and JS comments, phones, forms, links, secrets, endpoints, and OCR. `category=comments` lists the comments. Reads the stored job, not only the 400-row Active card | WF32 `action=findings` |
+| `ask_company_website` | Indexed text of the clone (page prose, recovered JavaScript, OCR), each passage citing its URL | WF32 `action=corpus` |
+| `search_intel` | Keyword sweep across every local store at once. A clone hit names `get_site_clone` for the full category | all caches |
 | `get_campaign_context` | Campaign, objectives/mission/ROE, ingest log, live data inventory | local |
 
 A live inventory of these stores is injected into the system prompt on every turn (and shown as pills

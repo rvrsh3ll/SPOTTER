@@ -513,6 +513,68 @@ ok(typeof w.acloneSendSelectedAssets === 'function', 'acloneSendSelectedAssets i
   const found = JSON.stringify(res);
   ok(/osint@example.com/.test(found) && /site_clone/.test(found),
      'search_intel finds an email on a finished clone job', found.slice(0, 500));
+  ok(res.site_clone && res.site_clone.list_with === 'get_site_clone'
+     && res.site_clone.page_text_with === 'ask_company_website',
+     'search_intel names the clone tools', JSON.stringify(res.site_clone));
+  ok(cloneItem && /get_site_clone/.test(cloneItem.tool) && /ask_company_website/.test(cloneItem.tool),
+     'inventory points Site Clone at the prompt tools', cloneItem && cloneItem.tool);
+
+  section('get_site_clone lists comments from the card and the server');
+  w.acloneSaveJobs([{
+    id: 'sc-comments', url: 'https://supercam.example/', status: 'done',
+    finding_count: 3,
+    summary: { html_comment: 1, js_comment: 1, email: 1 },
+    findings: [
+      { category: 'html_comment', value: 'rollout note stays in the card', source_path: 'index.html' },
+      { category: 'js_comment', value: '// cache buster left in app.js', source_path: 'app.js', source_line: 4 },
+      { category: 'email', value: 'ops@supercam.example', source_path: 'index.html' },
+    ],
+  }]);
+  const comments = await w.executeSpotterTool('get_site_clone', { category: 'comments', limit: 10 });
+  const commentBlob = JSON.stringify(comments);
+  ok(comments && comments.status === 'ok' && comments.total === 2 && comments.source === 'active-card',
+     'a complete card lists HTML and JS comments without a server call', commentBlob.slice(0, 400));
+  ok(/rollout note/.test(commentBlob) && /cache buster/.test(commentBlob) && !/ops@supercam/.test(commentBlob),
+     'category=comments omits the email', commentBlob.slice(0, 400));
+  const toolNames = w.eval('SPOTTER_TOOLS.map(t => t.function.name)');
+  ok(toolNames.indexOf('get_site_clone') !== -1 && toolNames.indexOf('ask_company_website') !== -1,
+     'both clone tools are in the prompt schema', toolNames.filter(n => /clone|company/.test(n)).join(','));
+
+  w.acloneSaveJobs([{
+    id: 'sc-prefix', url: 'https://supercam.example/', status: 'done',
+    finding_count: 40,
+    summary: { html_comment: 30 },
+    findings: [
+      { category: 'email', value: 'only-on-card@supercam.example', source_path: 'index.html' },
+    ],
+  }]);
+  const prevFetch = w.fetch;
+  w.fetch = async function () {
+    return {
+      status: 200,
+      ok: true,
+      headers: { get: () => 'application/json' },
+      text: async () => JSON.stringify({
+        ok: true,
+        jobs: [{ job_id: 'sc-prefix', url: 'https://supercam.example/', finding_count: 40 }],
+        category: 'comments',
+        total: 1,
+        offset: 0,
+        limit: 80,
+        returned: 1,
+        findings: [{ category: 'html_comment', value: 'server-only maintenance window', source_path: 'a.html' }],
+      }),
+    };
+  };
+  try {
+    const serverComments = await w.executeSpotterTool('get_site_clone', { category: 'comments' });
+    ok(serverComments && serverComments.source === 'server'
+       && /server-only maintenance window/.test(JSON.stringify(serverComments.findings)),
+       'a prefix card reads the full comment list from the server',
+       JSON.stringify(serverComments).slice(0, 400));
+  } finally {
+    w.fetch = prevFetch;
+  }
 
   section('hosts with web services queue in Active');
   // _assetRowsById is a script-level let, so assign it inside the page.

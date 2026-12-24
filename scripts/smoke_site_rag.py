@@ -274,6 +274,14 @@ def test_extraction():
 
     who = extract_page(PAGES["https://sample.test/our-team/"])
     check("body text retained", "Chief Technology Officer" in who["text"], who["text"][:90])
+    commented = extract_page(
+        "<!-- deploy key lives in vault --><html><p>Hello</p>"
+        "<!-- Added by HTTrack --><!-- Mirrored from https://sample.test/ by HTTrack Website Copier --></html>"
+    )
+    check("an HTML comment is kept in page text", "deploy key lives in vault" in commented["text"],
+          commented["text"][:200])
+    check("HTTrack comments stay out of page text", "httrack" not in commented["text"].lower(),
+          commented["text"][:200])
 
 
 def test_chunking():
