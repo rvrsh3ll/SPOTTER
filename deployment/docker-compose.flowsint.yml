@@ -54,6 +54,10 @@ services:
       SPOTTER_COOKIE_DOMAIN: ${SPOTTER_COOKIE_DOMAIN:-spotter.localhost}
       # Host broker socket. The age key is NOT mounted into this container.
       SPOTTER_SECRET_BROKER_SOCK: /run/spotter/broker.sock
+      # Wraps operator LLM tokens and Prompt-tab transcripts in auth.db.
+      # Absent or short: the auth service refuses to store them (the browser
+      # keeps the token for the tab only). Rotate only if those rows can be lost.
+      SPOTTER_OPERATOR_STATE_KEY: ${SPOTTER_OPERATOR_STATE_KEY:-}
     volumes:
       # Bind mount (not a named volume) so scripts/spotter_user.py can manage
       # accounts from the host without docker exec.
@@ -66,6 +70,44 @@ services:
       timeout: 10s
       retries: 3
       start_period: 20s
+
+  # ── Retrieved-content translation sidecar ─────────────────────────────────
+  # OCR (tesseract) + PDF/DOCX extract + a session-gated front for
+  # scripts/spotter_translate.py. No host port: nginx on :8080 proxies
+  # /translate/ here and overwrites X-Spotter-User. Screenshots are the same
+  # host dir the runners write and spotter-ui serves.
+  translate-api:
+    build:
+      context: ${SPOTTER_HOME}/translate-sidecar
+    container_name: translate-api
+    restart: unless-stopped
+    networks:
+      - flowsint_net
+    environment:
+      SPOTTER_SCRIPTS_DIR: /data/scripts
+      SPOTTER_SCREENSHOTS_DIR: /data/screenshots
+      SPOTTER_CACHE_DIR: /data/spotter-cache
+      VLLM_URL: ${VLLM_URL:-http://vllm:8000/v1}
+      VLLM_API_KEY: ${VLLM_API_KEY}
+      VLLM_MODEL: ${VLLM_MODEL:-Qwen/Qwen3.8-27B-FP8}
+      SPOTTER_LLM_BACKEND: ${SPOTTER_LLM_BACKEND:-vllm}
+      TRANSLATE_TESS_LANGS: ${TRANSLATE_TESS_LANGS:-eng+rus+ukr+ara}
+      TRANSLATE_OCR_MAX_PAGES: ${TRANSLATE_OCR_MAX_PAGES:-8}
+      TRANSLATE_ENABLED: ${TRANSLATE_ENABLED:-1}
+      TRANSLATE_TARGET_LANG: ${TRANSLATE_TARGET_LANG:-en}
+      TRANSLATE_MAX_CHARS: ${TRANSLATE_MAX_CHARS:-4000}
+      TRANSLATE_TIMEOUT: ${TRANSLATE_TIMEOUT:-60}
+    volumes:
+      - ${SPOTTER_SCRIPTS_DIR:-${SPOTTER_HOME}/scripts}:/data/scripts:ro
+      - ${SPOTTER_SCREENSHOTS_DIR:-${SPOTTER_HOME}/screenshots}:/data/screenshots
+      - ${SPOTTER_CACHE_DIR:-${SPOTTER_HOME}/.spotter-cache}:/data/spotter-cache
+    healthcheck:
+      test: ["CMD", "python3", "-c",
+             "import urllib.request; urllib.request.urlopen('http://localhost:8052/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
 
   # ── Titus credential-scanner sidecar ──────────────────────────────────────
   # Wraps the Titus binary (github.com/praetorian-inc/titus) behind a thin
@@ -123,6 +165,98 @@ services:
              "import urllib.request; urllib.request.urlopen('http://localhost:7051/health')"]
       interval: 30s
       timeout: 10s
+      retries: 3
+      start_period: 20s
+
+
+  # ── Site Clone (HTTrack + offline analyzer) ──────────────────────────────
+  # Backs the Active tab. Long-running clones live here so they do not block
+  # n8n task-runners. Output: ${SPOTTER_HOME}/data/clones/<campaign>/<job>/.
+  site-clone-api:
+    build:
+      context: ${SPOTTER_HOME}/site-clone-api
+    container_name: spotter-site-clone
+    restart: unless-stopped
+    networks:
+      - flowsint_net
+    environment:
+      - SPOTTER_SCRIPTS_DIR=/data/scripts
+      - SITE_CLONE_DATA=/data/clones
+      - SITE_CLONE_PORT=7052
+    volumes:
+      - ${SPOTTER_SCRIPTS_DIR:-${SPOTTER_HOME}/scripts}:/data/scripts:ro
+      - ${SITE_CLONE_HOST_DIR:-${SPOTTER_HOME}/data/clones}:/data/clones
+    # Per-job resolv.conf is applied with `unshare --user --map-root-user --mount`
+    # plus a bind mount, so concurrent clones do not share /etc/resolv.conf and
+    # SYS_ADMIN is not added. docker-default AppArmor denies mount(2); this
+    # service is unconfined for that bind only. Binding 127.0.0.N:53 for a DoH
+    # stub uses Docker's default NET_BIND_SERVICE capability.
+    # webcrack under OPSEC is not run here: unshare --net is often denied
+    # (seccomp / unprivileged user namespaces). The site-clone-deobf service
+    # below uses network_mode: none instead, with no extra caps.
+    security_opt:
+      - apparmor:unconfined
+    healthcheck:
+      test: ["CMD", "python3", "-c",
+             "import urllib.request; urllib.request.urlopen('http://localhost:7052/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  # ── Site Clone deobfuscation worker ──────────────────────────────────────
+  # Same image as site-clone-api. network_mode: none means webcrack has no
+  # container network and no Docker DNS. Jobs are handed off on the shared
+  # clones volume (<job>/deobf-queue/). No SYS_ADMIN, no custom seccomp.
+  site-clone-deobf:
+    build:
+      context: ${SPOTTER_HOME}/site-clone-api
+    container_name: spotter-site-clone-deobf
+    restart: unless-stopped
+    network_mode: "none"
+    environment:
+      - SPOTTER_SCRIPTS_DIR=/data/scripts
+      - SITE_CLONE_DATA=/data/clones
+      - SPOTTER_DEOBF_ISOLATED=1
+    volumes:
+      - ${SPOTTER_SCRIPTS_DIR:-${SPOTTER_HOME}/scripts}:/data/scripts:ro
+      - ${SITE_CLONE_HOST_DIR:-${SPOTTER_HOME}/data/clones}:/data/clones
+    command: ["python3", "/data/scripts/site_clone_deobf_worker.py"]
+    healthcheck:
+      test: ["CMD", "python3", "/data/scripts/site_clone_deobf_worker.py", "--healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # ── EyeWitness (Active-tab screenshots) ───────────────────────────────────
+  # One scan at a time. Output: ${SPOTTER_HOME}/data/eyewitness/<campaign>/<job>/out
+  # (Requests.csv + screens/). n8n imports that directory; this container does
+  # not publish a host port. Chromium needs a larger /dev/shm, and docker-default
+  # AppArmor often stops it from starting.
+  eyewitness-api:
+    build:
+      context: ${SPOTTER_HOME}/eyewitness-api
+    container_name: spotter-eyewitness
+    restart: unless-stopped
+    shm_size: "1gb"
+    networks:
+      - flowsint_net
+    environment:
+      - SPOTTER_SCRIPTS_DIR=/data/scripts
+      - EYEWITNESS_DATA=/data/eyewitness
+      - EYEWITNESS_PORT=7053
+      - EYEWITNESS_PY=/opt/eyewitness/Python/EyeWitness.py
+    volumes:
+      - ${SPOTTER_SCRIPTS_DIR:-${SPOTTER_HOME}/scripts}:/data/scripts:ro
+      - ${EYEWITNESS_HOST_DIR:-${SPOTTER_HOME}/data/eyewitness}:/data/eyewitness
+    security_opt:
+      - apparmor:unconfined
+    healthcheck:
+      test: ["CMD", "python3", "-c",
+             "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7053/health')"]
+      interval: 30s
+      timeout: 5s
       retries: 3
       start_period: 20s
 
@@ -204,6 +338,14 @@ services:
 
   # ── Flowsint API — enrichers volume-mount + Maigret + LinkedIn env ─────────
   api:
+    # Upstream names the container flowsint-api-prod and gives it no alias, so
+    # older SPOTTER configs pointing at http://flowsint-api:5001 failed DNS.
+    # The alias keeps both names resolvable on the shared network.
+    networks:
+      flowsint_network:
+        aliases:
+          - flowsint-api
+          - flowsint-api-prod
     environment:
       - MAIGRET_API_URL=http://maigret-api:7050
       - MAIGRET_TIMEOUT=30

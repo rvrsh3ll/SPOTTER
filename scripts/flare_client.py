@@ -31,19 +31,39 @@ _TOKEN_TTL = 3500  # seconds; Flare tokens expire at 3600, refresh 100s early
 
 
 class FlareClient:
-    def __init__(self, api_key: Optional[str] = None, tenant_id: Optional[str] = None):
+    def __init__(self, api_key: Optional[str] = None, tenant_id: Optional[str] = None,
+                 proxy_url: str = ""):
         self.api_key = api_key or os.environ.get("FLARE_API_KEY", "")
         self.tenant_id = tenant_id or os.environ.get("FLARE_TENANT_ID", "")
+        from spotter_proxy import coerce_remote_dns, module_proxies
+        self.proxy_url = coerce_remote_dns((proxy_url or "").strip())
+        self.proxies: Optional[dict] = module_proxies("FLARE", self.proxy_url)
         self._token: Optional[str] = None
         self._token_expires: float = 0.0
 
     # ── Authentication ────────────────────────────────────────────────────────
 
+    def _disabled_reason(self) -> str:
+        cached = getattr(self, "_flare_disabled", None)
+        if cached is not None:
+            return cached
+        try:
+            import spotter_settings as _st
+            cached = _st.module_skip_reason("FLARE_ENABLED")
+        except Exception:
+            cached = ""
+        self._flare_disabled = cached
+        return cached
+
     def _refresh_token(self) -> None:
         """Exchange the API key for a short-lived Bearer JWT."""
+        why = self._disabled_reason()
+        if why:
+            raise RuntimeError(why)
         resp = requests.post(
             f"{FLARE_BASE}/tokens/generate",
             headers={"Authorization": self.api_key},
+            proxies=self.proxies,
             timeout=15,
         )
         resp.raise_for_status()
@@ -54,6 +74,9 @@ class FlareClient:
         return bool(self._token) and time.time() < self._token_expires
 
     def _headers(self) -> dict:
+        why = self._disabled_reason()
+        if why:
+            raise RuntimeError(why)
         if not self._token_valid():
             self._refresh_token()
         h = {
@@ -70,6 +93,7 @@ class FlareClient:
             resp = requests.get(
                 f"{FLARE_BASE}/tokens/test",
                 headers=self._headers(),
+                proxies=self.proxies,
                 timeout=10,
             )
             return resp.status_code == 200
@@ -98,6 +122,7 @@ class FlareClient:
                 f"{FLARE_BASE}/astp/v2/credentials/_search",
                 headers=self._headers(),
                 json=body,
+                proxies=self.proxies,
                 timeout=30,
             )
             resp.raise_for_status()
@@ -145,6 +170,7 @@ class FlareClient:
             f"{FLARE_BASE}/firework/v4/events/",
             headers=self._headers(),
             params={"uid": uid},
+            proxies=self.proxies,
             timeout=20,
         )
         if resp.status_code == 404:

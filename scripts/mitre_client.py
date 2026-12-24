@@ -30,8 +30,11 @@ DEFAULT_CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..
 
 
 class MITREClient:
-    def __init__(self, cache_dir: Optional[str] = None):
+    def __init__(self, cache_dir: Optional[str] = None, proxy_url: str = ""):
         self.cache_dir = cache_dir or os.environ.get("SPOTTER_CACHE_DIR") or DEFAULT_CACHE_DIR
+        from spotter_proxy import coerce_remote_dns, module_proxies
+        self.proxy_url = coerce_remote_dns((proxy_url or "").strip())
+        self.proxies: Optional[dict] = module_proxies("MITRE", self.proxy_url)
         os.makedirs(self.cache_dir, exist_ok=True)
         ensure_cache_path(self.cache_dir, is_dir=True)
         self.bundle_path = os.path.join(self.cache_dir, "enterprise-attack.json")
@@ -61,7 +64,14 @@ class MITREClient:
 
     def refresh(self) -> None:
         """Download the latest ATT&CK STIX bundle."""
-        resp = requests.get(ATTACK_STIX_URL, timeout=120)
+        try:
+            import spotter_settings as _st
+            _why = _st.module_skip_reason("MITRE_ENABLED")
+        except Exception:
+            _why = ""
+        if _why:
+            raise RuntimeError(_why)
+        resp = requests.get(ATTACK_STIX_URL, proxies=self.proxies, timeout=120)
         resp.raise_for_status()
         with open(self.bundle_path, "w", encoding="utf-8") as f:
             json.dump(resp.json(), f)

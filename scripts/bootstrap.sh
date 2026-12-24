@@ -86,6 +86,16 @@ if not done:
 path.write_text(''.join(out))
 PY
 }
+# The real value, for the few callers that must use a secret rather than test
+# it. Goes through spotter_env so it works whether the key is in .env or a tier.
+secret_value() {
+    KEY="$1" ROOTD="$ROOT_DIR" python3 -c '
+import os, sys
+sys.path.insert(0, os.path.join(os.environ["ROOTD"], "scripts"))
+import spotter_env
+sys.stdout.write(spotter_env.get(os.environ["KEY"]) or "")
+'
+}
 is_unset() {
     local v; v="$(env_value "$1")"
     [[ -z "$v" || "$v" == REPLACE_WITH_* || "$v" == /absolute/path/to/* ]]
@@ -109,7 +119,11 @@ if [[ ! -f "$ENV_FILE" ]] || is_unset AUTH_SECRET; then
     "$ROOT_DIR/deployment/setup-secrets.sh"
 else
     ok ".env present with secrets — running setup-secrets.sh to pick up new keys"
-    "$ROOT_DIR/deployment/setup-secrets.sh" >/dev/null
+    # Keep stderr so missing tools / permission errors are visible; stdout is
+    # progress noise on an already-configured host.
+    if ! "$ROOT_DIR/deployment/setup-secrets.sh" >/dev/null; then
+        die "setup-secrets.sh failed — re-run without quieting to see the full log: sudo deployment/setup-secrets.sh"
+    fi
 fi
 FLOWSINT_HOME="$(env_value FLOWSINT_HOME)"
 [[ -n "$FLOWSINT_HOME" ]] || die "FLOWSINT_HOME not set in .env"
@@ -160,7 +174,9 @@ for patch in "$ROOT_DIR"/deployment/flowsint-patches/*.patch; do
     fi
 done
 # setup-secrets.sh links the env file, but only if the checkout already existed.
-"$ROOT_DIR/deployment/setup-secrets.sh" >/dev/null
+if ! "$ROOT_DIR/deployment/setup-secrets.sh" >/dev/null; then
+    die "setup-secrets.sh failed after Flowsint checkout — re-run: sudo deployment/setup-secrets.sh"
+fi
 
 # Chunked browser uploads and EyeWitness screenshots are written by uid 1000
 # (the ingest sidecar and the task runner). Docker creates a missing bind
@@ -169,8 +185,12 @@ step "Host directories written by uid 1000"
 for _dir in "$ROOT_DIR/ingest-staging" "$ROOT_DIR/screenshots"; do
     mkdir -p "$_dir"
     chown 1000:1000 "$_dir" || warn "could not chown $_dir to uid 1000 — chunked ingest and screenshot copy will fail until you do"
-    chmod 0770 "$_dir" || true
 done
+# ingest-staging stays private to the runner. screenshots must also be
+# traversable by nginx (uid 101). Mode 0770 makes the Web tab report
+# "screenshot missing" for PNGs that are on disk.
+chmod 0770 "$ROOT_DIR/ingest-staging" || true
+chmod 0755 "$ROOT_DIR/screenshots" || true
 ok "ingest-staging and screenshots exist and are owned by uid 1000"
 
 # ── 3. runners image ─────────────────────────────────────────────────────────
@@ -179,8 +199,10 @@ if docker image inspect spotter-n8n-runners:local >/dev/null 2>&1; then
     ok "spotter-n8n-runners:local present (rebuild after editing deployment/Dockerfile.runners)"
 else
     info "building — first run takes a few minutes"
-    docker build -q -t spotter-n8n-runners:local "$ROOT_DIR/deployment" \
-        -f "$ROOT_DIR/deployment/Dockerfile.runners" >/dev/null
+    if ! docker build -q -t spotter-n8n-runners:local "$ROOT_DIR/deployment" \
+        -f "$ROOT_DIR/deployment/Dockerfile.runners"; then
+        die "failed to build spotter-n8n-runners:local — re-run without -q to see the log"
+    fi
     ok "built spotter-n8n-runners:local"
 fi
 
@@ -239,6 +261,10 @@ else
 fi
 
 # ── 6. Flowsint account + API token ──────────────────────────────────────────
+step "Flowsint API URL"
+python3 "$ROOT_DIR/scripts/migrate_flowsint_url.py" \
+    || warn "could not migrate FLOWSINT_API_URL -- set it to http://flowsint-api-prod:5001 in .env"
+
 step "Flowsint account and API token"
 FL_API="http://127.0.0.1:5001"
 if is_unset FLOWSINT_API_KEY; then
@@ -264,12 +290,43 @@ if is_unset FLOWSINT_API_KEY; then
     [[ -n "$TOKEN" ]] || die "could not mint a Flowsint token — check the password"
     env_set FLOWSINT_API_KEY "$TOKEN"
     ok "FLOWSINT_API_KEY stored (encrypted tier if configured, else .env)"
-    warn "This token EXPIRES (Flowsint's default is about 2.5 days). When the stack"
-    warn "  starts answering 401 everywhere at once, that is what happened:"
-    warn "  re-run scripts/refresh_flowsint_token.py"
+    # Kept for scripts/rotate_flowsint_token.py, which re-mints the token.
+    env_set FLOWSINT_ADMIN_EMAIL "$FL_EMAIL"
+    env_set FLOWSINT_ADMIN_PASSWORD "$FL_PASS"
+    info "The login token lasts only 60 hours; it is replaced below by a long-lived one."
+    if command -v systemctl >/dev/null 2>&1; then
+        info "The rotation timer checks every 12h but renews only when fewer than 7 days"
+        info "remain, so with the long-lived token it fires about once a year."
+        read -r -p "        Enable automatic Flowsint token rotation (systemd timer)? [Y/n] " ans
+        if [[ ! "$ans" =~ ^[Nn] ]]; then
+            "$ROOT_DIR/scripts/install_flowsint_rotation.sh" \
+                || warn "timer install failed — re-run: sudo scripts/install_flowsint_rotation.sh"
+        fi
+    fi
 else
-    TOKEN="$(env_value FLOWSINT_API_KEY)"
+    TOKEN="$(secret_value FLOWSINT_API_KEY)"
     ok "FLOWSINT_API_KEY already set"
+fi
+
+# Replace the 60-hour login token with a long-lived one signed with AUTH_SECRET
+# (FLOWSINT_TOKEN_DAYS, default 365). Skipped when the stored token still has
+# more than 30 days; verified live before it is stored.
+step "Long-lived Flowsint token"
+left="$(TOKEN="$TOKEN" ROOTD="$ROOT_DIR" python3 -c '
+import os, sys
+sys.path.insert(0, os.path.join(os.environ["ROOTD"], "scripts"))
+import flowsint_token
+d = flowsint_token.days_left(os.environ.get("TOKEN", ""))
+print(-1 if d is None else int(d))
+')"
+if (( left > 30 )); then
+    ok "current token valid for $left more days"
+elif python3 "$ROOT_DIR/scripts/refresh_flowsint_token.py" --api-url "$FL_API" </dev/null; then
+    TOKEN="$(secret_value FLOWSINT_API_KEY)"
+    ok "long-lived FLOWSINT_API_KEY stored"
+else
+    warn "could not mint a long-lived token; keeping the 60-hour login token."
+    warn "  Retry later: sudo python3 scripts/refresh_flowsint_token.py"
 fi
 
 # ── 7. fallback sketch ───────────────────────────────────────────────────────
@@ -300,16 +357,20 @@ step "Registering Flowsint custom node types"
 for t in company nessus pingcastle cloudschism; do
     script="$ROOT_DIR/scripts/register_${t}_type.py"
     [[ -f "$script" ]] || { warn "no register_${t}_type.py — skipped"; continue; }
-    if python3 "$script" --apply >/dev/null 2>&1; then
+    if out="$(python3 "$script" --apply 2>&1)"; then
         ok "$t"
     else
         warn "$t registration reported a problem — re-run: python3 $script --apply"
+        [[ -n "$out" ]] && info "$out"
     fi
 done
 
 # ── 10. workflows ────────────────────────────────────────────────────────────
-# Always through deploy_workflow.sh: it also repairs the publication pointers,
-# which a hand-import through the n8n UI does not.
+# Every file in n8n-workflows/ (including 32-site-clone.json). Always through
+# deploy_workflow.sh: import, publish/activate when the JSON says active:true,
+# repair publication pointers, and restart n8n. Re-running this is idempotent.
+# A later git pull does not deploy new workflow files by itself; run this again
+# (or sudo ./scripts/deploy_workflow.sh --all / the one new file).
 step "Deploying workflows"
 "$ROOT_DIR/scripts/deploy_workflow.sh" --all
 ok "workflows deployed"
@@ -338,25 +399,32 @@ if is_unset OWUI_ADMIN_EMAIL; then
     env_set OWUI_ADMIN_EMAIL "$OW_EMAIL"
     env_set OWUI_ADMIN_PASSWORD "$OW_PASS"
 else
-    OW_EMAIL="$(env_value OWUI_ADMIN_EMAIL)"; OW_PASS="$(env_value OWUI_ADMIN_PASSWORD)"
     ok "OWUI_ADMIN_EMAIL already recorded"
 fi
 
 step "Installing Open WebUI tools"
-if python3 "$ROOT_DIR/scripts/setup_openwebui.py" --url "$OWUI" \
-        --email "$OW_EMAIL" --password "$OW_PASS" >/dev/null 2>&1; then
+# No --email/--password: the script reads OWUI_ADMIN_* itself, which keeps the
+# password off argv and works on re-runs where only the encrypted tier has it.
+if owui_out="$(python3 "$ROOT_DIR/scripts/setup_openwebui.py" --url "$OWUI" 2>&1)"; then
     ok "tools and the spotter model profile installed"
 else
     warn "setup_openwebui.py failed — usually vLLM is still loading its weights."
     warn "  Watch it with: docker logs -f spotter-vllm"
-    warn "  Then re-run:   python3 scripts/setup_openwebui.py --url $OWUI \\"
-    warn "                   --email \"\$OWUI_ADMIN_EMAIL\" --password \"\$OWUI_ADMIN_PASSWORD\""
+    warn "  Then re-run:   sudo python3 scripts/setup_openwebui.py --url $OWUI"
+    [[ -n "$owui_out" ]] && info "$owui_out"
 fi
 
 # ── 12. verify ───────────────────────────────────────────────────────────────
 step "Preflight"
 python3 "$ROOT_DIR/scripts/preflight_env_check.py" --env-file "$ENV_FILE" || \
     warn "preflight reported problems — see above"
+
+step "Flowsint preflight (campaign sketch provisioning)"
+if ! "$ROOT_DIR/scripts/flowsint_preflight.sh" --retries 6 --delay 5; then
+    warn "Flowsint preflight FAILED -- new campaigns will report 'sketch provisioning failed'"
+    warn "  until it passes. Fix the items above, then: sudo ./spotter check-flowsint"
+    warn "  and use Retry Provision on any campaign created in the meantime."
+fi
 
 echo ""
 echo "${BOLD}SPOTTER is up.${RESET}"
@@ -370,7 +438,9 @@ echo "  Flowsint    https://graph.spotter.localhost:5443 (same login)"
 echo "  Open WebUI  https://chat.spotter.localhost:5443  (its own account)"
 echo ""
 echo "  Trust Caddy's internal CA to stop the browser warning per hostname:"
-echo "    docker exec spotter-caddy cat /data/caddy/pki/authorities/local/root.crt"
+echo "    sudo ./spotter trust-cert"
+echo "    # or: docker exec spotter-caddy cat /data/caddy/pki/authorities/local/root.crt"
 echo ""
-echo "  Verify:  python3 scripts/smoke_deploy.py"
+echo "  Verify:  sudo python3 scripts/smoke_deploy.py --user ${SPOTTER_OP:-<operator>}"
+echo "           sudo scripts/smoke_postinstall.sh"
 echo "  Docs:    INSTALL.md, then README.md"

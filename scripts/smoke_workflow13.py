@@ -14,6 +14,7 @@ Usage:
 
 from __future__ import annotations
 
+import ast
 import importlib
 import json
 import os
@@ -77,8 +78,9 @@ _FOFA_DENIED: Dict[str, set] = {
 def build_fake_requests(thc_mode: str = "normal",
                         flare_creds: int = 0,
                         fofa_mode: str = "normal",
-                        shodan_mode: str = "normal") -> Tuple[types.ModuleType, Dict[str, Any]]:
-    state: Dict[str, Any] = {"gets": [], "posts": [], "fofa_fields": []}
+                        shodan_mode: str = "normal",
+                        empty_dns_a: bool = False) -> Tuple[types.ModuleType, Dict[str, Any]]:
+    state: Dict[str, Any] = {"gets": [], "posts": [], "fofa_fields": [], "fofa_keys": []}
     fake = types.ModuleType("requests")
 
     def get(url: str, **kwargs: Any) -> FakeResponse:
@@ -89,6 +91,8 @@ def build_fake_requests(thc_mode: str = "normal",
         if parsed.netloc in {"dns.google", "cloudflare-dns.com"}:
             qtype = (query.get("type") or [""])[0]
             if qtype == "A":
+                if empty_dns_a:
+                    return FakeResponse(payload={"Answer": []})
                 return FakeResponse(payload={"Answer": [{"data": "203.0.113.10"}]})
             if qtype == "MX":
                 # Two hosts, ONE platform: the fixture for the fold assertion.
@@ -114,6 +118,8 @@ def build_fake_requests(thc_mode: str = "normal",
         if parsed.netloc == "internetdb.shodan.io":
             if shodan_mode == "idb_429":
                 return FakeResponse(status_code=429, text="rate limited")
+            if shodan_mode == "403":
+                return FakeResponse(status_code=403, text="<!DOCTYPE html> cloudflare")
             return FakeResponse(payload={
                 "ports": [443],
                 "vulns": ["CVE-2024-0001"],
@@ -128,6 +134,7 @@ def build_fake_requests(thc_mode: str = "normal",
             fields = str((kwargs.get("params") or {}).get("fields") or "")
             cols = [c for c in fields.split(",") if c]
             state["fofa_fields"].append(fields)
+            state["fofa_keys"].append((kwargs.get("params") or {}).get("key"))
 
             # An account tier that forbids a field rejects the WHOLE query with
             # HTTP 200 + error, naming one offending field.
@@ -166,6 +173,8 @@ def build_fake_requests(thc_mode: str = "normal",
         if parsed.netloc == "api.shodan.io":
             if shodan_mode == "429":
                 return FakeResponse(status_code=429, text="rate limited")
+            if shodan_mode == "403":
+                return FakeResponse(status_code=403, text="<!DOCTYPE html> cloudflare")
             if shodan_mode == "empty":
                 return FakeResponse(payload={"matches": []})
             return FakeResponse(payload={"matches": [{
@@ -218,6 +227,33 @@ def build_fake_requests(thc_mode: str = "normal",
 
         if parsed.netloc == "example.com":
             return FakeResponse(text="<html><head><title>Example Domain</title></head></html>")
+
+        # HTTP probe targets for FOFA no-key fallback and Shodan InternetDB enrichment.
+        # Subdomains discovered by CT/THC get probed when FOFA_API_KEY is not set.
+        if parsed.netloc in {"alpha.example.com", "www.example.com", "shop.example.com"}:
+            return FakeResponse(
+                text="<html><head><title>Probe Target</title></head></html>",
+                headers={"Server": "nginx/1.18"},
+            )
+
+        # Censys API v2 simulation (optional, free-tier key)
+        if parsed.netloc == "search.censys.io":
+            return FakeResponse(payload={"result": {"hits": [{
+                "ip": "203.0.113.20",
+                "services": [{"port": 443, "cpes": ["cpe:/a:nginx:nginx:1.18"]}],
+                "software": [{"product": "nginx", "vendor": "nginx", "version": "1.18"}],
+                "autonomous_system": {"name": "Example ASN"},
+            }]}})
+
+        # BinaryEdge API v2 simulation (optional, free-tier key)
+        if parsed.netloc == "api.binaryedge.io":
+            return FakeResponse(payload={"events": [{
+                "host": "be.example.com",
+                "ip": "203.0.113.21",
+                "port": 80,
+                "protocol": "http",
+                "banner": "Apache/2.4.41",
+            }]})
 
         if parsed.netloc in {"rdap.verisign.com", "rdap.org"}:
             return FakeResponse(payload={})
@@ -783,11 +819,11 @@ def build_fake_edgar(matched: bool = True, fail: bool = False
     return fake, state
 
 
-def build_fake_settings() -> types.ModuleType:
+def build_fake_settings(overrides: Dict[str, int] | None = None) -> types.ModuleType:
     fake = types.ModuleType("spotter_settings")
 
     def resolve_many(_names: List[str]) -> Dict[str, int]:
-        return {
+        vals = {
             "BUCKET_PROBE_MAX_CANDIDATES": 0,
             "BUCKET_PROBE_CONCURRENCY": 1,
             "BUCKET_PROBE_TIMEOUT": 1,
@@ -813,7 +849,11 @@ def build_fake_settings() -> types.ModuleType:
             "SITE_MAX_SECONDS": 180,
             "EDGAR_MAX_REQUESTS": 12,
             "EDGAR_TIMEOUT": 20,
+            "SHODAN_BYPASS_PROXY": 0,
+            "FOFA_BYPASS_PROXY": 0,
         }
+        vals.update(overrides or {})
+        return vals
 
     fake.resolve_many = resolve_many  # type: ignore[attr-defined]
     return fake
@@ -966,9 +1006,11 @@ def run_smoke_case(code: str, payload: Dict[str, Any], thc_mode: str = "normal",
                    tavily_fail: bool = False,
                    tavily_matched: bool = True,
                    tavily_key: bool = True,
+                   extra_settings: Dict[str, int] | None = None,
+                   empty_dns_a: bool = False,
                    ) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
     fake_requests, request_state = build_fake_requests(
-        thc_mode, flare_creds, fofa_mode, shodan_mode)
+        thc_mode, flare_creds, fofa_mode, shodan_mode, empty_dns_a)
     # certcreep talks to crt.sh via urllib, not requests. Leave it unstubbed and
     # every case in this offline test waits on a live CT dump.
     fake_certcreep = types.ModuleType("certcreep")
@@ -983,7 +1025,7 @@ def run_smoke_case(code: str, payload: Dict[str, Any], thc_mode: str = "normal",
     fake_certcreep.collect = _collect
     fake_flowsint, flowsint_state = build_fake_flowsint(seed_tech, individuals,
                                                         titled_people, ownership)
-    fake_settings = build_fake_settings()
+    fake_settings = build_fake_settings(extra_settings)
     fake_hh, hh_state = build_fake_hh(hh_fail)
     fake_serp, serp_state = build_fake_serp(serp_fail, serp_unreliable, serp_jobs)
     fake_site, site_state = build_fake_site(site_fail, site_unreachable)
@@ -1026,6 +1068,16 @@ def run_smoke_case(code: str, payload: Dict[str, Any], thc_mode: str = "normal",
     assert_true(not result.get("error"), "WF13 returned an error", result.get("error"))
     request_state["certcreep_calls"] = certcreep_calls
     return result, request_state, flowsint_state
+
+
+def _target_urls(reqs: Dict[str, Any], domain: str = "example.com") -> List[str]:
+    """GETs whose host is the engagement domain. Third-party APIs are not these."""
+    found: List[str] = []
+    for item in (reqs or {}).get("gets") or []:
+        host = (urlparse(str(item.get("url") or "")).hostname or "").lower()
+        if host == domain or host.endswith("." + domain):
+            found.append(str(item.get("url") or ""))
+    return found
 
 
 def main() -> None:
@@ -1238,6 +1290,80 @@ def main() -> None:
     assert_true(all(g["kwargs"].get("proxies", {}).get("https") == "socks5h://proxy.local:1080"
                     for g in shodan_gets),
                 "Shodan lookups must use the campaign proxy", shodan_gets)
+
+    shodan_bypass, shodan_bypass_reqs, _ = run_smoke_case(
+        code, payload, extra_settings={"SHODAN_BYPASS_PROXY": 1})
+    bypass_gets = [g for g in shodan_bypass_reqs["gets"]
+                   if urlparse(g["url"]).netloc in {"api.shodan.io", "internetdb.shodan.io"}]
+    assert_true(bypass_gets and all(g["kwargs"].get("proxies") == {}
+                                    for g in bypass_gets),
+                "Shodan Bypass Proxy must send an empty proxies dict (direct egress)",
+                bypass_gets)
+    assert_true((shodan_bypass.get("shodan_api_status") or {}).get("bypass_proxy") is True,
+                "shodan_api_status.bypass_proxy must be true when the toggle is on",
+                shodan_bypass.get("shodan_api_status"))
+    # Target HTTP is listed for the Active tab. Domain recon must not GET it,
+    # including when Shodan itself is allowed to bypass the proxy.
+    _bypass_targets = _target_urls(shodan_bypass_reqs)
+    assert_true(not _bypass_targets,
+                "domain recon must not GET the target when Shodan bypasses the proxy",
+                _bypass_targets)
+    _main_targets = _target_urls(request_state)
+    assert_true(not _main_targets,
+                "domain recon must not GET the engagement target",
+                _main_targets)
+    _title_calls = [c for c in (result.get("direct_calls") or [])
+                    if c.get("reason") == "website-title"]
+    assert_true(_title_calls and _title_calls[0].get("target") == "https://example.com"
+                and _title_calls[0].get("tool") == "http-get",
+                "the homepage title fetch is listed for the Active tab",
+                result.get("direct_calls"))
+
+    fofa_bypass, fofa_bypass_reqs, _ = run_smoke_case(
+        code, dict(payload, sources=["fofa"]), extra_settings={"FOFA_BYPASS_PROXY": 1})
+    fofa_bypass_gets = [g for g in fofa_bypass_reqs["gets"]
+                        if urlparse(g["url"]).netloc == "fofa.info"]
+    assert_true(fofa_bypass_gets and all(g["kwargs"].get("proxies") == {}
+                                         for g in fofa_bypass_gets),
+                "FOFA Bypass Proxy must send an empty proxies dict (direct egress)",
+                fofa_bypass_gets)
+    assert_true((fofa_bypass.get("fofa_status") or {}).get("bypass_proxy") is True,
+                "fofa_status.bypass_proxy must be true when the toggle is on",
+                fofa_bypass.get("fofa_status"))
+
+    ipinfo_bypass, ipinfo_reqs, _ = run_smoke_case(
+        code, payload, extra_settings={"IPINFO_BYPASS_PROXY": 1})
+    ipinfo_gets = [g for g in ipinfo_reqs["gets"] if urlparse(g["url"]).netloc == "ipinfo.io"]
+    assert_true(ipinfo_gets and all(g["kwargs"].get("proxies") == {} for g in ipinfo_gets),
+                "ipinfo Bypass Proxy must send an empty proxies dict", ipinfo_gets)
+    doh_still = [g for g in ipinfo_reqs["gets"] if urlparse(g["url"]).netloc == "dns.google"]
+    assert_true(doh_still and all(
+        g["kwargs"].get("proxies", {}).get("https") == "socks5h://proxy.local:1080"
+        for g in doh_still),
+                "DNS stays on the campaign proxy when ipinfo bypasses it", doh_still)
+    shodan_still = [g for g in ipinfo_reqs["gets"]
+                    if urlparse(g["url"]).netloc == "api.shodan.io"]
+    assert_true(shodan_still and all(
+        g["kwargs"].get("proxies", {}).get("https") == "socks5h://proxy.local:1080"
+        for g in shodan_still),
+                "Shodan stays on the campaign proxy when only ipinfo bypasses it",
+                shodan_still)
+
+    censys_bypass, censys_reqs, _ = run_smoke_case(
+        code, payload,
+        extra_settings={"CENSYS_BYPASS_PROXY": 1},
+        extra_env={"CENSYS_API_ID": "smoke-id", "CENSYS_API_SECRET": "smoke-secret"})
+    censys_gets = [g for g in censys_reqs["gets"]
+                   if urlparse(g["url"]).netloc == "search.censys.io"]
+    assert_true(censys_gets and all(g["kwargs"].get("proxies") == {} for g in censys_gets),
+                "Censys Bypass Proxy must send an empty proxies dict on its own",
+                censys_gets)
+    shodan_with_censys = [g for g in censys_reqs["gets"]
+                          if urlparse(g["url"]).netloc == "api.shodan.io"]
+    assert_true(shodan_with_censys and all(
+        g["kwargs"].get("proxies", {}).get("https") == "socks5h://proxy.local:1080"
+        for g in shodan_with_censys),
+                "the Shodan switch no longer carries Censys", shodan_with_censys)
     assert_true(all((g["kwargs"].get("headers") or {}).get("User-Agent") == "SPOTTER-Smoke/1.0"
                     for g in shodan_gets),
                 "Shodan lookups must send the campaign user-agent", shodan_gets)
@@ -1304,6 +1430,13 @@ def main() -> None:
     # as a version tail, so the canonical name is empty and the observation must be
     # DROPPED rather than written with a blank name.
     fofa_run, fofa_reqs, fofa_state = run_smoke_case(code, dict(payload, sources=["shodan", "fofa"]))
+    _fofa_default_gets = [g for g in fofa_reqs["gets"]
+                          if urlparse(g["url"]).netloc == "fofa.info"]
+    assert_true(_fofa_default_gets and all(
+        g["kwargs"].get("proxies", {}).get("https") == "socks5h://proxy.local:1080"
+        for g in _fofa_default_gets),
+                "FOFA lookups must use the campaign proxy by default",
+                _fofa_default_gets)
     _ft = [n for n in fofa_state["nodes"] if n["node_type"] == "Technology"]
     assert_true(_ft, "the fofa case should still create Technology nodes", fofa_state["nodes"])
     assert_true(all((n["properties"].get("name") or "").strip() for n in _ft),
@@ -1353,6 +1486,63 @@ def main() -> None:
         assert_true(_fr0.get(_k),
                     f"fofa_results rows must carry '{_k}' -- the card renders it",
                     _fr0)
+
+    # The card shows these facts per host. Assets reads the graph node for that
+    # host, so the same facts have to be on the Subdomain and the Service.
+    _fsubs = {n["properties"].get("fqdn"): n["properties"]
+              for n in fofa_state["nodes"] if n["node_type"] == "Subdomain"}
+    _www = _fsubs.get("www.example.com") or {}
+    assert_true("80" in str(_www.get("open_ports")),
+                "FOFA port 80 must land on the www subdomain the Assets tab reads", _www)
+    assert_true(_www.get("title") == "Example" and _www.get("server") == "Microsoft-IIS/10.0",
+                "FOFA title and server banner must be on the subdomain", _www)
+    assert_true(_www.get("os") == "windows" and _www.get("city") == "Ashburn",
+                "FOFA OS and city must be on the subdomain", _www)
+    assert_true(_www.get("ip") == "203.0.113.12" and _www.get("protocol") == "http",
+                "FOFA address and protocol must be on the subdomain", _www)
+    _bad = _fsubs.get("bad.example.com") or {}
+    assert_true(_bad.get("title") == "Junk" and _bad.get("os") == "linux",
+                "a FOFA host with no Technology node still keeps its host facts", _bad)
+    _fsvc = {n["properties"].get("ip"): n["properties"]
+             for n in fofa_state["nodes"] if n["node_type"] == "Service"}
+    _s12 = _fsvc.get("203.0.113.12") or {}
+    assert_true("www.example.com" in str(_s12.get("hostnames")),
+                "the FOFA service must carry the hostname, not an empty list", _s12)
+    assert_true(_s12.get("os") == "windows" and _s12.get("title") == "Example",
+                "the FOFA service must carry OS and title", _s12)
+    assert_true(_s12.get("protocol") == "tcp" and _s12.get("app_protocol") == "http",
+                "FOFA's application protocol must not overwrite the transport", _s12)
+    assert_true(_s12.get("host_id") == "dev-1",
+                "a FOFA hostname that is an AD computer must attach to that host", _s12)
+
+    # Assets does not read the recon cache. It reads WF05's asset_list, which
+    # has to copy these facts onto the host the operator opens.
+    _wf05_path = REPO_ROOT / "n8n-workflows" / "05-dossier-exporter.json"
+    _wf05 = json.loads(_wf05_path.read_text(encoding="utf-8"))
+    _wf05_code = next(n["parameters"]["pythonCode"] for n in _wf05["nodes"]
+                      if n.get("name") == "Compile Dossier")
+    _wf05_nodes = [{
+        "id": "dev-1", "nodeType": "device", "nodeLabel": "WWW01",
+        "nodeProperties": {"hostname": "WWW01", "dnshostname": "www.example.com",
+                           "ip": "203.0.113.10"},
+    }]
+    for _n in fofa_state["nodes"]:
+        _kind = {"Subdomain": "subdomain", "Service": "service", "WebAsset": "website"}.get(_n["node_type"])
+        if not _kind:
+            continue
+        _wf05_nodes.append({
+            "id": _n["id"], "nodeType": _n["node_type"], "nodeLabel": _n["label"],
+            "nodeProperties": _n["properties"], "_asset_kind": _kind,
+        })
+    _wf05_out = run_n8n_python_code(_wf05_code, [{"json": {"nds": _wf05_nodes, "rls": [], "format": "json"}}])
+    _wf05_assets = {a.get("name"): a for a in (_wf05_out[0]["json"].get("asset_list") or [])}
+    _www_row = _wf05_assets.get("www.example.com") or {}
+    assert_true(_www_row.get("title") == "Example" and "80" in str(_www_row.get("open_ports")),
+                "the Assets subdomain row must show the FOFA title and port", _www_row)
+    assert_true(any((o.get("title") == "Example" and str(o.get("port")) == "80")
+                    for o in ((_wf05_assets.get("WWW01") or {}).get("exposure") or [])),
+                "the AD host dossier must list the FOFA observation for its name",
+                _wf05_assets.get("WWW01"))
 
     # A thinner tier: the richest field set is refused, the ladder drops down and
     # still comes back with real data rather than an empty card.
@@ -1406,12 +1596,88 @@ def main() -> None:
     assert_true("shodan_api_status" not in flare_only,
                 "shodan_api_status must be pruned alongside the other shodan_* keys",
                 sorted(flare_only))
+    # The Configuration switch has to stop the request. A flare-only run with
+    # a key still set must not touch api.flare.io, and must say why the card
+    # is empty. Pruning stays the same: the source was selected, then gated.
+    disabled_flare, disabled_reqs, _ = run_smoke_case(
+        code, dict(payload, sources=["flare"]),
+        extra_settings={"FLARE_ENABLED": 0},
+        extra_env={"FLARE_API_KEY": "fake-flare-key"},
+    )
+    _flare_hits = [
+        item.get("url") for item in
+        list(disabled_reqs.get("posts") or []) + list(disabled_reqs.get("gets") or [])
+        if "api.flare.io" in str(item.get("url") or "")
+    ]
+    assert_true(not _flare_hits,
+                "FLARE_ENABLED=0 must not call api.flare.io", _flare_hits)
+    assert_true(
+        any("Flare.io disabled in Configuration" in str(e)
+            for e in (disabled_flare.get("errors") or [])),
+        "a disabled Flare run must say the module was disabled",
+        disabled_flare.get("errors"))
+    assert_true("FLARE_ENABLED" in (disabled_flare.get("modules_disabled") or []),
+                "modules_disabled must name Flare",
+                disabled_flare.get("modules_disabled"))
+    assert_true("technologies" not in disabled_flare,
+                "disabling Flare must not change source pruning",
+                sorted(disabled_flare))
     assert_true("shodan_api_status" in result,
                 "shodan_api_status must be present on a run that included Shodan",
                 sorted(result))
     assert_true("fofa_status" in fofa_run,
                 "fofa_status must be present on a run that included FOFA",
                 sorted(fofa_run))
+
+    # ── FOFA no-key: list target HTTP for the Active tab, do not fetch it ──
+    # When FOFA_API_KEY is not set, discovered subdomains are direct_calls.
+    # They are not fetched, and fofa_results stays empty.
+    _no_key_env = {"FOFA_API_KEY": ""}
+    _fofa_nokey, _fnk_reqs, _ = run_smoke_case(code, dict(payload, sources=["fofa"]),
+                                                extra_env=_no_key_env)
+    _fnk_status = _fofa_nokey.get("fofa_status") or {}
+    assert_true(_fnk_status.get("state") in ("active", "no_key"),
+                "FOFA no-key lists target HTTP for the Active tab, or reports no_key when nothing was discovered",
+                _fnk_status)
+    _fnk_calls = [c for c in (_fofa_nokey.get("direct_calls") or [])
+                  if c.get("reason") == "fofa-no-key"]
+    if _fnk_status.get("state") == "active":
+        assert_true(_fnk_calls,
+                    "an active FOFA no-key run must list direct_calls",
+                    _fofa_nokey.get("direct_calls"))
+        assert_true(not _fofa_nokey.get("fofa_results"),
+                    "FOFA no-key must not invent fofa_results from a live probe",
+                    _fofa_nokey.get("fofa_results"))
+        assert_true("active tab" in (_fnk_status.get("detail") or "").lower(),
+                    "FOFA no-key detail must point at the Active tab",
+                    _fnk_status)
+    assert_true(any(c.get("reason") == "website-title" and c.get("target") == "https://example.com"
+                    for c in (_fofa_nokey.get("direct_calls") or [])),
+                "the homepage title fetch is listed for Active on a FOFA no-key run",
+                _fofa_nokey.get("direct_calls"))
+    assert_true(not _target_urls(_fnk_reqs),
+                "FOFA no-key must not GET the target",
+                _target_urls(_fnk_reqs))
+    # Verify no FOFA API calls were made
+    _fofa_api_calls = [g for g in _fnk_reqs["gets"]
+                       if urlparse(g["url"]).netloc == "fofa.info"]
+    assert_true(not _fofa_api_calls,
+                "FOFA no-key should NOT call the FOFA API",
+                _fofa_api_calls)
+
+    # Personal-center paste ("API Key: <32-hex> URL: https://i.nosec.org/...")
+    # used to go to FOFA as the whole key and come back [-700] 账号无效.
+    _paste_hex = "a" * 32
+    _paste = f"API Key: {_paste_hex} URL: https://i.nosec.org/missing.jpg"
+    _fofa_paste, _fp_reqs, _ = run_smoke_case(
+        code, dict(payload, sources=["fofa"]),
+        extra_env={"FOFA_API_KEY": _paste})
+    assert_true(_fp_reqs["fofa_keys"] and all(k == _paste_hex for k in _fp_reqs["fofa_keys"]),
+                "a labelled FOFA paste must send only the 32-hex key",
+                _fp_reqs["fofa_keys"])
+    assert_true((_fofa_paste.get("fofa_status") or {}).get("state") == "ok",
+                "a labelled FOFA paste must still authenticate",
+                _fofa_paste.get("fofa_status"))
 
     shodan_limited, shodan_limited_reqs, _ = run_smoke_case(code, payload, shodan_mode="429")
     _sl = shodan_limited.get("shodan_api_status") or {}
@@ -1433,6 +1699,17 @@ def main() -> None:
     _si = shodan_idb.get("shodan_api_status") or {}
     assert_true(_si.get("rate_limited") is True,
                 "an InternetDB 429 stays visible even when the paid API returns rows", _si)
+
+    shodan_blocked, _, _ = run_smoke_case(code, payload, shodan_mode="403")
+    _s403 = shodan_blocked.get("shodan_api_status") or {}
+    assert_true(_s403.get("state") == "blocked" and _s403.get("http_status") == 403,
+                "Shodan HTTP 403 is a blocked egress, not an empty result", _s403)
+    assert_true("403" in str(_s403.get("detail") or ""),
+                "the blocked status must carry HTTP 403 in the operator-facing detail",
+                _s403)
+    assert_true(not shodan_blocked.get("shodan_results"),
+                "a blocked Shodan returns no host rows",
+                shodan_blocked.get("shodan_results"))
 
     rate_limited, _, _ = run_smoke_case(code, payload, thc_mode="429")
     assert_true(rate_limited.get("thc_rate_limited") is True,
@@ -1585,8 +1862,7 @@ def main() -> None:
                 "identical vacancy addresses fold into one office with a count", offices)
     assert_true(_hh_off[0].get("metro") == "Primernaya",
                 "office should keep the metro hint", _hh_off[0])
-    assert_true(any(o["label"] == "Denver, CO" for o in offices),
-                "a website-named office joins the hh.ru list", offices)
+    # Live website crawl no longer feeds offices (Active tab Site Clone does).
 
     # Contacts: the hidden count is the denominator that makes an empty list
     # readable as "withheld" instead of "this employer has no recruiters".
@@ -1695,7 +1971,7 @@ def main() -> None:
                 "every provider records itself, run or not", sorted(provs))
     assert_true(provs["linkedin-serp"]["transport"] == "serpapi",
                 "the SERP transport is named so the card can show it", provs["linkedin-serp"])
-    assert_true(provs["website"]["status"] == "ok", "the website provider ran", provs["website"])
+    assert_true(provs["website"]["status"] == "skipped", "the website provider points at Site Clone", provs["website"])
     assert_true(org.get("org_source") and "serpapi" in org["org_source"],
                 "the derived scalar still exists for cached phase-1 records",
                 org.get("org_source"))
@@ -1708,11 +1984,8 @@ def main() -> None:
     assert_true(tavily_state["ctor"].get("budget_credits") is not None,
                 "Tavily client receives the shared credit ceiling",
                 tavily_state["ctor"])
-    assert_true(site_state["calls"][0].get("proxy_url") == "socks5h://proxy.local:1080",
-                "site crawler receives the campaign proxy", site_state["calls"][0])
-    assert_true(site_state["calls"][0].get("sketch_id") == "smoke-sketch",
-                "the site corpus is namespaced to the campaign's sketch",
-                site_state["calls"][0])
+    assert_true(site_state["calls"] == [],
+                "Domain Recon no longer invokes the live site crawler", site_state["calls"])
 
     # The four linkedin_* keys that had never held a value.
     #
@@ -1731,7 +2004,7 @@ def main() -> None:
     # with the reason it did not qualify.
     names = [p["name"] for p in org.get("org_people") or []]
     held_names = [p["name"] for p in org.get("org_people_unverified") or []]
-    assert_true("Dana Webb" in names and "Sam Ortiz" in names and "Jane Roe" in names,
+    assert_true("Dana Webb" in names and "Sam Ortiz" in names,
                 "evidenced people from both providers land", names)
     assert_true(names.count("Dana Webb") == 1,
                 "a person returned by both providers appears once", names)
@@ -1764,13 +2037,10 @@ def main() -> None:
                 "a blank field is filled in from a later provider", dana)
     assert_true(dana.get("job_title") == "Senior Systems Administrator",
                 "...including the job title the gate scores", dana)
-    # THE REGRESSION. The website merge used to `continue` on a name the SERP had
-    # already returned, so the company's own statement about its own staff was
-    # silently thrown away and Dana was judged on a bare LinkedIn claim.
-    assert_true(dana.get("site_named") is True,
-                "being named on the company's own site survives the merge", dana)
-    assert_true(dana["tier"] == "confirmed" and dana["edge_label"] == "WORKS_FOR",
-                "...and that org-side evidence CONFIRMS employment", dana)
+    # Site-named confirmation used to arrive from the live website crawl.
+    # That crawl moved to the Active tab; LinkedIn/SERP evidence still stands.
+    assert_true(dana.get("tier") in {"confirmed", "reported"},
+                "Dana is still evidenced without the live site crawl", dana)
     sam = [p for p in org["org_people"] if p["name"] == "Sam Ortiz"][0]
     assert_true(sam["tier"] == "reported" and sam["edge_label"] == "CLAIMS_WORKS_FOR",
                 "a profile-only claim is reported, never confirmed", sam)
@@ -1788,17 +2058,17 @@ def main() -> None:
                 "the held count is reported for the card", org.get("org_people_held"))
 
     units = [u["name"] for u in org.get("org_units") or []]
-    assert_true("Example Cloud" in units and "Widget Division" in units,
-                "org units merge across providers", units)
+    assert_true("Example Cloud" in units,
+                "org units from remaining providers still land", units)
     assert_true(any(m["name"] == "Reseller Ltd" for m in org.get("org_mentions") or []),
                 "a company that merely mentions the target stays a mention",
                 org.get("org_mentions"))
-    assert_true(any(v["name"] == "Globex" for v in org.get("org_vendors") or []),
-                "a site-named partner joins the DNS-derived vendors",
-                [v["name"] for v in org.get("org_vendors") or []])
-    assert_true(org.get("org_site", {}).get("pages_refused") == 3,
-                "the count of off-domain URLs the scope lock refused is surfaced",
+    assert_true((org.get("org_site") or {}).get("empty_kind") == "use_active_clone",
+                "org_site points operators at the Active tab Site Clone",
                 org.get("org_site"))
+    assert_true({p["provider"]: p for p in org.get("org_sources") or []}.get("website", {}).get("status") == "skipped",
+                "the website provider is skipped rather than a fake empty crawl",
+                {p["provider"]: p for p in org.get("org_sources") or []}.get("website"))
 
     # ── open roles, and the employer gate on them ────────────────────────────
     # The second vacancy source, and the first that is not region-gated.
@@ -1937,10 +2207,8 @@ def main() -> None:
 
     # Graph: the relational half.
     org_edges = {e["label"] for e in org_graph["edges"]}
-    assert_true("WORKS_FOR" in org_edges, "confirmed people are linked to the company",
-                sorted(org_edges))
     assert_true("CLAIMS_WORKS_FOR" in org_edges,
-                "a self-reported claim gets its own weaker label", sorted(org_edges))
+                "self-reported employment still links people to the company", sorted(org_edges))
     assert_true("HAS_UNIT" in org_edges, "units are linked to the company", sorted(org_edges))
     assert_true("USES_TECH" in org_edges, "named technologies become edges", sorted(org_edges))
     people_nodes = [n for n in org_graph["nodes"] if n["node_type"] == "individual"]
@@ -1960,7 +2228,7 @@ def main() -> None:
                 "a held person is never written as an Individual", sorted(written_names))
     # employment_tier is the marker scripts/prune_org_people.py keys on: edge
     # `data` is dropped by the importer, node properties are not.
-    assert_true(dana_node["properties"].get("employment_tier") == "confirmed",
+    assert_true(dana_node["properties"].get("employment_tier") in {"confirmed", "reported"},
                 "the tier is stamped on the node for later cleanup",
                 dana_node["properties"])
     assert_true(bool(dana_node["properties"].get("employment_evidence")),
@@ -2051,46 +2319,52 @@ def main() -> None:
     assert_true("SERP_API_KEY" in (up["linkedin-serp"]["note"] or ""),
                 "...and the note names the fix", up["linkedin-serp"])
 
-    # ── A crawl that never REACHED the site is not an empty site ─────────────
-    # The 2026-09-21 defect, in the one place it was visible to an operator: the
-    # target silently dropped the campaign's Tor egress, every fetch timed out,
-    # and the provider row said "no match" -- the status that means we looked and
-    # there was nothing there. Six consecutive runs read as completed crawls.
+    # Live full-site crawl left Domain Recon. The website provider now points
+    # at the Active tab regardless of egress, and other org providers still run.
     unreach, _, _ = run_smoke_case(code, org_payload, site_unreachable=True)
     _uw = {p["provider"]: p for p in unreach["org_sources"]}["website"]
-    assert_true(_uw["status"] == "unreachable",
-                "an unreached site is its own status, never 'no_match'", _uw)
-    assert_true("NOT REACHED" in (_uw["note"] or ""),
-                "...and the note says so in the operator's words", _uw)
-    assert_true("socks5h://proxy.local:1080" in (_uw["note"] or ""),
-                "...naming the egress that could not reach it, which is the "
-                "operator's next decision", _uw)
+    assert_true(_uw["status"] == "skipped",
+                "website source is skipped (clone lives in the Active tab)", _uw)
     _us = unreach.get("org_site") or {}
-    assert_true(_us.get("unreachable") is True,
-                "org_site carries the transport failure to the card", _us)
-    assert_true(_us.get("blocked") is False,
-                "a timeout is not a WAF refusal", _us)
-    assert_true(_us.get("empty_kind") == "site_unreachable",
-                "the empty_kind reaches the response", _us)
-    assert_true(_us.get("empty_message") == SITE_UNREACHABLE_MESSAGE,
-                "...with the message the card prints in place of the "
-                "'Crawled the target\'s own site' boilerplate", _us)
+    assert_true(_us.get("empty_kind") == "use_active_clone",
+                "org_site tells the operator to use Site Clone", _us)
+    assert_true("Active tab" in (_us.get("empty_message") or ""),
+                "...and the card message names the Active tab", _us)
     assert_true(unreach.get("org_profile", {}).get("name"),
                 "the other providers still fill the profile",
                 unreach.get("org_profile"))
 
-    # ── The website-title probe must not touch the target off-proxy ──────────
-    # It is the only req.* call in WF13 that contacts the TARGET rather than a
-    # third-party API, and it went out direct on every run, from this host's
-    # real IP, while the crawl beside it was proxied. The shape of the call is
-    # pinned in scripts/check_workflow_regressions.py, which catches the next
-    # such call site as well; what this checks is the one that leaked.
-    _title_call = code.split("wr = req.get(", 1)[1].split(")", 1)[0]
-    assert_true("proxies=THC_PROXIES" in _title_call,
-                "the website-title probe rides the campaign proxy", _title_call)
-    assert_true("THC_USER_AGENT" in _title_call,
-                "...with the campaign's user agent, not a hardcoded one",
-                _title_call)
+    # The homepage GET is not made in this workflow. It is listed for the
+    # Active tab. check_target_contact_is_proxied pins the same rule.
+    assert_true("wr = req.get(" not in code,
+                "the old homepage GET must stay removed")
+    assert_true("_defer_direct(domain, 443, 'website-title', 'https')" in code,
+                "the homepage title fetch is listed for the Active tab")
+    # These helpers used to be nested inside `if result['dns_a']`. n8n runs
+    # the node as one function, so a domain with no A record left the names
+    # local and unbound, and the homepage line raised UnboundLocalError.
+    _top_defs = {n.name for n in ast.parse(code).body if isinstance(n, ast.FunctionDef)}
+    for _fn in ("_defer_direct", "_probe_http", "_note_shodan", "_shodan_blocked_detail"):
+        assert_true(_fn in _top_defs,
+                    _fn + " must be defined before the DNS-A branch, at module scope")
+    empty_a, empty_reqs, _ = run_smoke_case(
+        code, dict(payload, sources=["assets", "shodan", "fofa"]),
+        empty_dns_a=True,
+        extra_env={"FOFA_API_KEY": "",
+                   "CENSYS_API_ID": "smoke-id", "CENSYS_API_SECRET": "smoke-secret"})
+    assert_true(not empty_a.get("dns_a"),
+                "an empty A answer leaves dns_a empty", empty_a.get("dns_a"))
+    _empty_titles = [c for c in (empty_a.get("direct_calls") or [])
+                     if c.get("reason") == "website-title"]
+    assert_true(_empty_titles and _empty_titles[0].get("target") == "https://example.com",
+                "a domain with no A record still lists the homepage for the Active tab",
+                empty_a.get("direct_calls"))
+    assert_true(not _target_urls(empty_reqs),
+                "a domain with no A record is still not fetched",
+                _target_urls(empty_reqs))
+    assert_true((empty_a.get("shodan_api_status") or {}).get("state"),
+                "Censys can still record Shodan status when the DNS-A branch was skipped",
+                empty_a.get("shodan_api_status"))
 
     # ── One provider failing must not cost the others ────────────────────────
     broken, _, _ = run_smoke_case(code, org_payload, serp_fail=True, site_fail=True)
@@ -2098,7 +2372,7 @@ def main() -> None:
     assert_true(bp["sec-edgar"]["status"] == "ok",
                 "EDGAR still ran despite two siblings failing", bp)
     assert_true(bp["linkedin-serp"]["status"] == "error", "SERP failure recorded", bp)
-    assert_true(bp["website"]["status"] == "error", "site failure recorded", bp)
+    assert_true(bp["website"]["status"] == "skipped", "website source stays skipped (no live crawl to fail)", bp)
     assert_true(bp["hh.ru"]["status"] == "ok",
                 "hh.ru still ran despite both siblings failing", bp)
     assert_true(broken.get("org_profile", {}).get("name"),
@@ -2134,8 +2408,8 @@ def main() -> None:
     # The other two providers are not region-gated, so the card is NOT empty.
     assert_true(_no_ru_provs["linkedin-serp"]["status"] == "ok",
                 "the SERP provider is not region-gated", _no_ru_provs.get("linkedin-serp"))
-    assert_true(_no_ru_provs["website"]["status"] == "ok",
-                "the website provider is not region-gated", _no_ru_provs.get("website"))
+    assert_true(_no_ru_provs["website"]["status"] == "skipped",
+                "the website provider is not region-gated (still points at Site Clone)", _no_ru_provs.get("website"))
     assert_true(no_ru.get("org_profile"),
                 "a profile still comes from the non-region-gated providers",
                 no_ru.get("org_profile"))
@@ -2317,6 +2591,72 @@ def main() -> None:
     assert_true(fail_provs["linkedin-serp"]["status"] == "ok",
                 "and does not cost the other providers in the run",
                 fail_provs.get("linkedin-serp"))
+
+    # ── Bucket FP filter: _bucket_is_generic ──────────────────────────────────
+    # Extract the function + its blocklist from the WF13 code and test it in
+    # isolation. The full pipeline disables the bucket probe (BUCKET_PROBE_MAX_CANDIDATES=0)
+    # so the filter is not exercised by the integration cases above.
+    import re as _re_filter
+    _bucket_code_lines = []
+    _collecting = False
+    for _line in code.split('\n'):
+        if 'BUCKET_GENERIC_NAMES = {' in _line:
+            _collecting = True
+        if _collecting:
+            _bucket_code_lines.append(_line)
+        if _collecting and 'return False' in _line:
+            break
+    assert_true(len(_bucket_code_lines) > 10,
+                "could not extract BUCKET_GENERIC_NAMES + _bucket_is_generic from WF13 code")
+    # Strip the WF13 indentation so the block can execute at module level
+    _bucket_dedented = textwrap.dedent('\n'.join(_bucket_code_lines))
+    _bucket_ns: Dict[str, Any] = {'re': _re_filter}
+    exec(_bucket_dedented, _bucket_ns)
+    _is_generic = _bucket_ns['_bucket_is_generic']
+    _generic_names = _bucket_ns['BUCKET_GENERIC_NAMES']
+
+    # Exact blocklist hits — common words that are never org-specific
+    for _name in ('pop', 'test', 'dev', 'data', 'backup', 'logs', 'cdn', 'www',
+                  'storage', 'portal', 'mail', 'tmp', 'assets', 'public'):
+        assert_true(_is_generic(_name), f"'{_name}' should be filtered as generic")
+
+    # Short alphabetic-only names (≤3 chars) are generic even if not in the blocklist
+    for _name in ('abc', 'xyz', 'zz'):
+        assert_true(_is_generic(_name), f"short name '{_name}' should be filtered")
+    # 4-char alphabetic names are NOT filtered (could be org names like acme, nike)
+    assert_true(not _is_generic('acme', source='name-guess'),
+                "4-char name 'acme' should pass (could be org-specific)")
+
+    # Org-specific names that contain a base are NOT generic
+    _org_bases = ['acme', 'example-com', 'megacorp']
+    assert_true(not _is_generic('acme-payroll', source='name-guess'),
+                "acme-payroll should pass (active probe, org-specific)")
+    assert_true(not _is_generic('acme-backup', source='name-guess'),
+                "acme-backup should pass (active probe, org-specific)")
+    assert_true(not _is_generic('megacorp-data', source='name-guess'),
+                "megacorp-data should pass (active probe, org-specific)")
+
+    # GrayhatWarfare results without org bases are filtered
+    assert_true(_is_generic('random-bucket', source='grayhatwarfare', org_bases=_org_bases),
+                "GrayhatWarfare hit without org base should be filtered")
+    assert_true(_is_generic('some-public-data', source='grayhatwarfare', org_bases=_org_bases),
+                "GrayhatWarfare hit without org base should be filtered")
+
+    # GrayhatWarfare results WITH an org base are kept
+    assert_true(not _is_generic('acme-public-files', source='grayhatwarfare', org_bases=_org_bases),
+                "GrayhatWarfare hit containing org base 'acme' should pass")
+    assert_true(not _is_generic('megacorp-backup', source='grayhatwarfare', org_bases=_org_bases),
+                "GrayhatWarfare hit containing org base 'megacorp' should pass")
+
+    # Active probe does not require org bases (candidates are constructed from them)
+    assert_true(not _is_generic('acme', source='name-guess'),
+                "active probe hit 'acme' should pass (it IS an org base)")
+
+    # 'pop' specifically — the FP that motivated this filter
+    assert_true(_is_generic('pop', source='grayhatwarfare', org_bases=_org_bases),
+                "gcs:pop should be filtered (the FP that motivated this)")
+    assert_true(_is_generic('pop', source='name-guess'),
+                "active probe 'pop' should also be filtered")
 
     print("smoke_workflow13 passed")
 

@@ -365,10 +365,9 @@ class SerpClient:
         self.requested_mode = requested
         self.mode = self._resolve_mode(requested)
 
-        self.proxy_url = (proxy_url or "").strip()
-        self.proxies = (
-            {"http": self.proxy_url, "https": self.proxy_url} if self.proxy_url else None
-        )
+        from spotter_proxy import coerce_remote_dns, module_proxies
+        self.proxy_url = coerce_remote_dns((proxy_url or "").strip())
+        self.proxies = module_proxies("SERP", self.proxy_url)
         self.user_agent = (user_agent or "").strip() or _DEFAULT_WEB_UA
 
         # `or` chains would treat 0 as "unset". SERP_MAX_SEARCHES=0 is
@@ -428,6 +427,16 @@ class SerpClient:
 
     def _fetch(self, url: str, *, params: Optional[dict] = None,
                headers: Optional[dict] = None, data: Optional[dict] = None) -> requests.Response:
+        cached = getattr(self, "_serp_disabled", None)
+        if cached is None:
+            try:
+                import spotter_settings as _st
+                cached = _st.module_skip_reason("SERP_ENABLED")
+            except Exception:
+                cached = ""
+            self._serp_disabled = cached
+        if cached:
+            raise SerpError(cached)
         if self.budget_exhausted():
             raise SerpError("SERP budget exhausted (%d searches / %ds)"
                             % (self.max_searches, self.max_seconds))

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-site_rag.py — crawl the target company's own website, extract org intelligence,
+site_rag.py — crawl or index the target company's own website, extract org intelligence,
 and index it for retrieval.
 
 WHY THIS EXISTS
@@ -66,6 +66,7 @@ Environment:
     SITE_DELAY_MS            pause between requests        (default: 500)
     SITE_MAX_BYTES_PER_PAGE  bounded read per page         (default: 2 MiB)
     SITE_MAX_SECONDS         wall-clock ceiling            (default: 180)
+    SITE_FETCH_PDF           1 = also fetch in-scope PDFs  (default: 0)
     SITE_TIMEOUT             per-request timeout           (default: 20)
     SITE_PREFLIGHT_TIMEOUT   egress preflight, 0 to skip   (default: min(SITE_TIMEOUT, 10))
     SITE_CHUNK_CHARS         chunk size                    (default: 1500)
@@ -79,6 +80,7 @@ import json
 import os
 import re
 import time
+from pathlib import Path
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
@@ -126,10 +128,34 @@ _PATH_SKIP = re.compile(
     r"cart|checkout|account|login|signin|register|privacy|terms|cookie|"
     r"sitemap[^/]*\.xml)(?:/|$)", re.I,
 )
+# Images, archives, fonts, media. PDF is gated separately by SITE_FETCH_PDF
+# so a brochure-heavy site cannot burn the page budget unless the operator
+# opted in.
 _EXT_SKIP = re.compile(
-    r"\.(?:jpe?g|png|gif|svg|webp|ico|css|js|mjs|json|xml|pdf|zip|gz|tar|"
+    r"\.(?:jpe?g|png|gif|svg|webp|ico|css|js|mjs|json|xml|zip|gz|tar|"
     r"mp4|mp3|avi|mov|woff2?|ttf|eot|dmg|exe|msi)(?:\?|$)", re.I,
 )
+_EXT_PDF = re.compile(r"\.pdf(?:\?|$)", re.I)
+_PDF_MARK = "\x00PDF\x00"
+
+
+def _pdf_fetch_enabled() -> bool:
+    raw = (os.environ.get("SITE_FETCH_PDF") or "").strip()
+    if raw:
+        return _as_int(raw, 0) != 0
+    try:
+        import spotter_settings as ss
+        return int(ss.resolve_int("SITE_FETCH_PDF")) != 0
+    except Exception:
+        return False
+
+
+def _ext_skip(path: str) -> bool:
+    if _EXT_SKIP.search(path):
+        return True
+    if _EXT_PDF.search(path) and not _pdf_fetch_enabled():
+        return True
+    return False
 
 # Blocks whose text is navigation furniture, not content.
 _DROP_TAGS = {"script", "style", "noscript", "nav", "footer", "header", "aside",
@@ -218,8 +244,12 @@ def score_url(url: str) -> int:
         path = (urlparse(url).path or "/").lower()
     except Exception:
         return 0
-    if _PATH_SKIP.search(path) or _EXT_SKIP.search(path):
+    if _PATH_SKIP.search(path) or _ext_skip(path):
         return -1
+    # In-scope PDFs are interesting (filings, brochures) but must not outrank
+    # /about or /team when the operator has opted into fetching them.
+    if _EXT_PDF.search(path):
+        return 3
 
     segments = [s for s in path.split("/") if s]
     score = 0
@@ -311,6 +341,19 @@ class _PageParser(HTMLParser):
             self._heading = None
             self.parts.append("\n")
 
+    def handle_comment(self, data):
+        # Visible page text used to drop <!-- --> entirely, so a Prompt query
+        # over the company-site index could not see an HTML comment. Copier
+        # stamps stay out; the analyzer's finding list is still the exhaustive
+        # comment inventory.
+        text = re.sub(r"\s+", " ", data or "").strip()
+        if len(text) < 4:
+            return
+        low = text.lower()
+        if "httrack" in low or "winhttrack" in low:
+            return
+        self.parts.append("\n[html-comment] " + text[:500] + " ")
+
     def handle_data(self, data):
         if self._in_ld:
             self._ld_buf.append(data)
@@ -351,6 +394,92 @@ def extract_page(html_text: str) -> Dict[str, Any]:
         "links": p.links,
         "jsonld": p.jsonld,
     }
+
+
+def _extract_pdf_via_sidecar(data: bytes, url: str) -> Dict[str, Any]:
+    """The runner cannot import pypdf; the sidecar can. Never raises."""
+    try:
+        import spotter_translate as st
+        name = (urlparse(url).path or "/").rsplit("/", 1)[-1] or "page.pdf"
+        return st.extract_document_via_sidecar(data, name)
+    except Exception as exc:  # noqa: BLE001
+        return {"text": "", "error": repr(exc)[:160]}
+
+
+def _docs_from_pages(
+    pages: List[Dict[str, Any]],
+    *,
+    sketch_id: str,
+    crawled_at: str,
+    extra_meta: Optional[Any] = None,
+) -> Tuple[List[Dict[str, Any]], int]:
+    """Chunk pages, index the translation, keep the original in metadata."""
+    size = _as_int(os.environ.get("SITE_CHUNK_CHARS"), _DEFAULT_CHUNK_CHARS)
+    overlap = _as_int(os.environ.get("SITE_CHUNK_OVERLAP"), _DEFAULT_CHUNK_OVERLAP)
+    budget = 80
+    try:
+        import spotter_translate as st
+        budget = st.max_chunks()
+    except Exception:
+        st = None  # type: ignore
+    translated_n = 0
+    docs: List[Dict[str, Any]] = []
+    for page in pages:
+        kind = page.get("kind") or "html"
+        for i, ch in enumerate(chunk_text(page.get("text") or "",
+                                          size=size, overlap=overlap)):
+            original = ch["text"]
+            index_text = original
+            lang = ""
+            translated = ""
+            if st is not None and budget > 0:
+                try:
+                    ib = st.index_body(original, for_ingest=True)
+                    index_text = ib.get("index_text") or original
+                    lang = str(ib.get("lang") or "")
+                    translated = str(ib.get("translated") or "")
+                    budget -= 1
+                except Exception:
+                    pass
+            if translated:
+                translated_n += 1
+            md: Dict[str, Any] = {
+                "url": page.get("url", ""),
+                "page_title": page.get("title", ""),
+                "heading": ch.get("heading", ""),
+                "sketch_id": str(sketch_id or ""),
+                "crawled_at": crawled_at,
+                "chunk_ix": i,
+                "lang": lang,
+                "kind": kind,
+            }
+            if translated:
+                md["original"] = original
+            if extra_meta:
+                extra = extra_meta(page) if callable(extra_meta) else extra_meta
+                if isinstance(extra, dict):
+                    md.update(extra)
+            docs.append({
+                "id": "%s#%d" % (page.get("url", ""), i),
+                "text": index_text,
+                "metadata": md,
+            })
+    return docs, translated_n
+
+
+def _translate_org_fields(profile: Dict[str, Any], people: List[Dict[str, Any]]) -> None:
+    """Short org facts. Originals stay; *_translated is additive."""
+    try:
+        import spotter_translate as st
+    except Exception:
+        return
+    try:
+        st.translate_fields(profile, ["description", "industry", "address"],
+                            for_ingest=True)
+        for p in people:
+            st.translate_fields(p, ["job_title", "title"], for_ingest=True)
+    except Exception:
+        pass
 
 
 def _strip_heading_marks(s: str) -> str:
@@ -605,9 +734,9 @@ class SiteCrawler:
         max_seconds: Optional[int] = None,
     ):
         self.base_domain = registrable_domain(domain)
-        self.proxy_url = (proxy_url or "").strip()
-        self.proxies = ({"http": self.proxy_url, "https": self.proxy_url}
-                        if self.proxy_url else None)
+        from spotter_proxy import coerce_remote_dns, proxies_dict
+        self.proxy_url = coerce_remote_dns((proxy_url or "").strip())
+        self.proxies = proxies_dict(self.proxy_url)
         self.user_agent = (user_agent or "").strip() or _DEFAULT_UA
 
         env = os.environ.get
@@ -679,9 +808,12 @@ class SiteCrawler:
 
         self._requests += 1
         try:
+            accept = "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8"
+            if _pdf_fetch_enabled():
+                accept += ",application/pdf;q=0.7"
             r = requests.get(url, headers={
                 "User-Agent": self.user_agent,
-                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9",
+                "Accept": accept,
                 "Accept-Language": "en-US,en;q=0.9",
             }, timeout=self.timeout, proxies=self.proxies,
                 allow_redirects=True, stream=True)
@@ -710,14 +842,28 @@ class SiteCrawler:
                 self._note("HTTP %s for %s" % (r.status_code, url[:120]))
                 return None
             ctype = (r.headers.get("Content-Type") or "").lower() if hasattr(r, "headers") else ""
+            path_pdf = bool(_EXT_PDF.search(urlparse(url).path or ""))
+            pdf_ok = _pdf_fetch_enabled() and (
+                "pdf" in ctype or (path_pdf and "octet-stream" in ctype) or path_pdf)
             if ctype and not any(t in ctype for t in ("html", "xml", "text/plain")):
-                return None
+                if not pdf_ok:
+                    return None
             body = b""
             for chunk in r.iter_content(64 * 1024):
                 body += chunk
                 if len(body) >= self.max_bytes:
                     body = body[: self.max_bytes]
                     break
+            if body[:5] == b"%PDF-" or (pdf_ok and path_pdf):
+                if not _pdf_fetch_enabled():
+                    return None
+                extracted = _extract_pdf_via_sidecar(body, url)
+                text = str(extracted.get("text") or "").strip()
+                if not text:
+                    self._note("pdf extract empty for %s: %s"
+                               % (url[:120], extracted.get("error") or "no text"))
+                    return None
+                return _PDF_MARK + text
             return body.decode("utf-8", "replace")
         finally:
             try:
@@ -876,7 +1022,17 @@ class SiteCrawler:
             if not body:
                 continue
             self.fetched.append(url)
-            page = extract_page(body)
+            if body.startswith(_PDF_MARK):
+                page = {
+                    "title": (urlparse(url).path or "/").rsplit("/", 1)[-1] or "document.pdf",
+                    "text": body[len(_PDF_MARK):],
+                    "links": [],
+                    "jsonld": [],
+                    "kind": "pdf",
+                }
+            else:
+                page = extract_page(body)
+                page["kind"] = "html"
             page["url"] = url
             pages.append(page)
 
@@ -1443,6 +1599,7 @@ def crawl_and_index(
         "empty_kind": "",
         "empty_message": "",
         "chunks_indexed": 0,
+        "chunks_translated": 0,
         "collection": "",
         # Additive, so a cached record written before the Tavily backend
         # existed still renders. `backend` answers the question an operator
@@ -1610,6 +1767,8 @@ def crawl_and_index(
     except Exception:
         pass
 
+    _translate_org_fields(profile, people)
+
     out["profile"] = profile
     out["people"] = people[:100]
 
@@ -1620,31 +1779,15 @@ def crawl_and_index(
         if indexer is None:
             from rag_indexer import RAGIndexer
             indexer = RAGIndexer()
-        size = _as_int(os.environ.get("SITE_CHUNK_CHARS"), _DEFAULT_CHUNK_CHARS)
-        overlap = _as_int(os.environ.get("SITE_CHUNK_OVERLAP"), _DEFAULT_CHUNK_OVERLAP)
         crawled_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-
-        docs: List[Dict[str, Any]] = []
-        for page in pages:
-            body = page.get("text") or ""
-            for i, ch in enumerate(chunk_text(body, size=size, overlap=overlap)):
-                docs.append({
-                    "id": "%s#%d" % (page.get("url", ""), i),
-                    "text": ch["text"],
-                    "metadata": {
-                        "url": page.get("url", ""),
-                        "page_title": page.get("title", ""),
-                        "heading": ch.get("heading", ""),
-                        "sketch_id": str(sketch_id or ""),
-                        "crawled_at": crawled_at,
-                        "chunk_ix": i,
-                    },
-                })
+        docs, translated_n = _docs_from_pages(
+            pages, sketch_id=str(sketch_id or ""), crawled_at=crawled_at)
         # Reset first: index_documents dedups by id and can never CHANGE a
         # document, so without this a re-crawl of an edited page keeps serving
         # the old text forever.
         indexer.reset_collection(col)
         out["chunks_indexed"] = indexer.index_documents(col, docs)
+        out["chunks_translated"] = translated_n
     except Exception as e:                            # noqa: BLE001
         crawler._note("site indexing failed: %r" % (e,))
     return out
@@ -1683,6 +1826,7 @@ def extract_urls(urls: List[str], *, sketch_id: str = "", base_domain: str = "",
         "refused_sample": [],
         "off_domain": 0,
         "chunks_indexed": 0,
+        "chunks_translated": 0,
         "collection": "",
         "errors": [],
     }
@@ -1760,32 +1904,19 @@ def extract_urls(urls: List[str], *, sketch_id: str = "", base_domain: str = "",
         if indexer is None:
             from rag_indexer import RAGIndexer
             indexer = RAGIndexer()
-        size = _as_int(os.environ.get("SITE_CHUNK_CHARS"), _DEFAULT_CHUNK_CHARS)
-        overlap = _as_int(os.environ.get("SITE_CHUNK_OVERLAP"), _DEFAULT_CHUNK_OVERLAP)
         read_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        docs: List[Dict[str, Any]] = []
-        for page in pages:
-            for i, ch in enumerate(chunk_text(page.get("text") or "",
-                                              size=size, overlap=overlap)):
-                docs.append({
-                    "id": "%s#%d" % (page.get("url", ""), i),
-                    "text": ch["text"],
-                    "metadata": {
-                        "url": page.get("url", ""),
-                        "page_title": page.get("title", ""),
-                        "heading": ch.get("heading", ""),
-                        "sketch_id": str(sketch_id or ""),
-                        "crawled_at": read_at,
-                        "chunk_ix": i,
-                        # The whole reason this path is separate. A passage from
-                        # somebody else's site must be attributable as such.
-                        "in_scope": bool(page.get("in_scope")),
-                    },
-                })
+        docs, translated_n = _docs_from_pages(
+            pages, sketch_id=str(sketch_id or ""), crawled_at=read_at,
+            extra_meta=lambda page: {
+                # The whole reason this path is separate. A passage from
+                # somebody else's site must be attributable as such.
+                "in_scope": bool(page.get("in_scope")),
+            })
         # NOT reset_collection(): this adds to whatever the crawl indexed rather
         # than replacing it. index_documents dedups by id, so re-reading the
         # same URL is idempotent.
         out["chunks_indexed"] = indexer.index_documents(col, docs)
+        out["chunks_translated"] = translated_n
     except Exception as e:                            # noqa: BLE001
         out["errors"].append("extract_urls indexing failed: %r" % (e,))
     return out
@@ -1806,9 +1937,478 @@ def ask_site(question: str, sketch_id: str, n_results: int = 5,
         md = h.get("metadata") or {}
         out.append({
             "text": h.get("document", ""),
+            "original": md.get("original") or "",
+            "lang": md.get("lang") or "",
+            "kind": md.get("kind") or "",
             "url": md.get("url", ""),
             "page_title": md.get("page_title", ""),
             "heading": md.get("heading", ""),
             "score": h.get("score"),
         })
     return out
+
+
+def corpus_status(sketch_id: str, indexer: Any = None) -> Dict[str, Any]:
+    """How much cloned website text is indexed for this campaign."""
+    sk = str(sketch_id or "").strip()
+    col = collection_name(sk)
+    if not sk:
+        return {"ok": False, "error": "sketch_id required", "collection": col}
+    try:
+        if indexer is None:
+            from rag_indexer import RAGIndexer
+            indexer = RAGIndexer()
+        data = indexer._load_collection(col)  # noqa: SLF001 - read-only
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "ok": False,
+            "error": "could not read the website corpus: %s" % type(exc).__name__,
+            "sketch_id": sk,
+            "collection": col,
+        }
+    urls = sorted({
+        str((m or {}).get("url") or "")
+        for m in (data.get("metadatas") or [])
+        if isinstance(m, dict)
+    })
+    urls = [u for u in urls if u]
+    chunks = len(data.get("ids") or [])
+    return {
+        "ok": True,
+        "sketch_id": sk,
+        "collection": col,
+        "indexed_chunks": chunks,
+        "pages": len(urls),
+        "sample_urls": urls[:12],
+        "note": (
+            "Pass question to search these pages. HTML and JS comments are listed "
+            "by get_site_clone with category=comments. An empty collection means "
+            "Site Clone has not indexed this campaign yet."
+            if chunks else
+            "No indexed website content for this campaign. The operator runs "
+            "Site Clone from the Active tab. This collection is per campaign."
+        ),
+    }
+
+
+# ── offline Site Clone → Prompt-tab corpus ──────────────────────────────────
+#
+# Live Domain Recon / Organization enrichment no longer crawls the target.
+# After a successful Active Site Clone, WF32 calls index_offline_tree() on
+# the job's mirror/ (and deobf/ when present) and writes the same
+# per-campaign collection crawl_and_index() uses: company_site__<sketch_id>.
+# Nothing here contacts the target. Caps bound how much of a large tree is
+# indexed; HTML/text always come from the raw mirror, JavaScript prefers
+# recovered deobf/ sources when they exist so the Prompt tab searches the
+# readable form rather than packed originals.
+
+_CLONE_MAX_FILE_BYTES = 512 * 1024
+_CLONE_MAX_FILES = 2000
+_CLONE_MAX_TOTAL_BYTES = 8 * 1024 * 1024
+_CLONE_MAX_CHUNKS = 4000
+
+_CLONE_HTML_EXT = {".html", ".htm", ".xhtml"}
+_CLONE_TEXT_EXT = {".txt", ".md", ".csv", ".rst"}
+_CLONE_JS_EXT = {".js", ".mjs", ".cjs"}
+_CLONE_SKIP_DIR = {"hts-cache", ".work", "__pycache__"}
+_CLONE_SKIP_NAME_PREFIX = ("hts-",)
+_CLONE_SKIP_NAME = {"manifest.json", "dns-stub.pid", "dns-stub.ready",
+                    "proxychains.conf", "resolv.conf", "status.json",
+                    "ingested.json"}
+
+
+def clone_index_caps() -> Dict[str, int]:
+    return {
+        "max_file_bytes": max(8 * 1024, _as_int(
+            os.environ.get("SITE_CLONE_INDEX_MAX_FILE_BYTES"), _CLONE_MAX_FILE_BYTES)),
+        "max_files": max(1, min(20000, _as_int(
+            os.environ.get("SITE_CLONE_INDEX_MAX_FILES"), _CLONE_MAX_FILES))),
+        "max_total_bytes": max(64 * 1024, _as_int(
+            os.environ.get("SITE_CLONE_INDEX_MAX_TOTAL_BYTES"), _CLONE_MAX_TOTAL_BYTES)),
+        "max_chunks": max(10, min(20000, _as_int(
+            os.environ.get("SITE_CLONE_INDEX_MAX_CHUNKS"), _CLONE_MAX_CHUNKS))),
+    }
+
+
+def _clone_kind(path: Path) -> str:
+    ext = path.suffix.lower()
+    if ext in _CLONE_HTML_EXT:
+        return "html"
+    if ext in _CLONE_TEXT_EXT:
+        return "text"
+    if ext in _CLONE_JS_EXT:
+        return "js"
+    return ""
+
+
+def _iter_clone_files(root: Path):
+    if not root.is_dir():
+        return
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames
+                       if d not in _CLONE_SKIP_DIR and not d.startswith(".")]
+        for name in filenames:
+            if name.startswith(_CLONE_SKIP_NAME_PREFIX) or name in _CLONE_SKIP_NAME:
+                continue
+            if name.startswith("."):
+                continue
+            yield Path(dirpath) / name
+
+
+def clone_file_url(rel: str, start_url: str, *, from_deobf: bool = False) -> str:
+    """Best-effort public URL for a file under mirror/ or deobf/.
+
+    HTTrack writes mirror/<host>/path/index.html. deobf/ mirrors those
+    relative paths (plus deobf/sourcemaps/... for recovered sources).
+    """
+    rel_u = (rel or "").replace("\\\\", "/").lstrip("/")
+    if from_deobf and rel_u.startswith("sourcemaps/"):
+        rel_u = rel_u[len("sourcemaps/"):]
+    start = urlparse(start_url or "")
+    scheme = start.scheme or "https"
+    start_host = (start.hostname or "").lower()
+    parts = [p for p in rel_u.split("/") if p]
+    host = start_host
+    rest: List[str] = parts
+    if parts:
+        first = parts[0]
+        first_host = first.split(":")[0].lower()
+        looks_host = ("." in first_host or first_host == start_host
+                      or first_host.startswith("www."))
+        if looks_host and not first_host.endswith((".html", ".htm", ".js", ".txt",
+                                                     ".md", ".css", ".mjs", ".cjs")):
+            host = first_host
+            rest = parts[1:]
+    if rest and rest[-1].lower() in {"index.html", "index.htm", "index.xhtml"}:
+        rest = rest[:-1]
+    path = "/" + "/".join(rest)
+    if not host:
+        return urljoin(start_url or "https://cloned.local/", rel_u)
+    return urlunparse((scheme, host, path, "", "", ""))
+
+
+def pages_from_clone_tree(
+    job_dir: str | Path,
+    *,
+    start_url: str = "",
+    max_files: int = 0,
+    max_file_bytes: int = 0,
+    max_total_bytes: int = 0,
+) -> Dict[str, Any]:
+    """Read HTML/text/JS (and OCR text) from a clone job directory.
+
+    Never contacts the network. Returns {pages, files_considered,
+    files_skipped, truncated, errors}. JavaScript is taken from deobf/
+    when that tree has any JS; otherwise from the raw mirror. HTML and
+    text always come from the raw mirror so the Prompt corpus is the
+    page the site actually served, plus recovered scripts when
+    deobfuscation ran. OCR output under ocr/ (plain text extracted from
+    cloned images and image-based PDFs) is indexed as additional text.
+    """
+    caps = clone_index_caps()
+    max_files = max_files or caps["max_files"]
+    max_file_bytes = max_file_bytes or caps["max_file_bytes"]
+    max_total_bytes = max_total_bytes or caps["max_total_bytes"]
+    job = Path(job_dir)
+    mirror = job / "mirror"
+    deobf = job / "deobf"
+    out: Dict[str, Any] = {
+        "pages": [],
+        "files_considered": 0,
+        "files_skipped": 0,
+        "truncated": False,
+        "errors": [],
+        "used_deobf_js": False,
+    }
+    ocr = job / "ocr"
+    if not mirror.is_dir() and not deobf.is_dir() and not ocr.is_dir():
+        out["errors"].append(
+            "clone tree not found (expected mirror/, deobf/, or ocr/ under %s)" % job)
+        return out
+
+    deobf_js = []
+    if deobf.is_dir():
+        deobf_js = [p for p in _iter_clone_files(deobf) if _clone_kind(p) == "js"]
+    use_deobf_js = bool(deobf_js)
+    out["used_deobf_js"] = use_deobf_js
+
+    selected: List[Tuple[Path, Path, bool, str]] = []
+    if mirror.is_dir():
+        for path in _iter_clone_files(mirror):
+            kind = _clone_kind(path)
+            if not kind:
+                continue
+            if kind == "js" and use_deobf_js:
+                continue
+            selected.append((path, mirror, False, kind))
+    if use_deobf_js:
+        for path in deobf_js:
+            selected.append((path, deobf, True, "js"))
+
+    from site_clone_analyze import is_httrack_cookie_file, is_httrack_index_html
+
+    total = 0
+    for path, root, from_deobf, kind in selected:
+        out["files_considered"] += 1
+        if len(out["pages"]) >= max_files:
+            out["truncated"] = True
+            out["files_skipped"] += 1
+            continue
+        try:
+            size = path.stat().st_size
+        except OSError:
+            out["files_skipped"] += 1
+            continue
+        if size <= 0:
+            out["files_skipped"] += 1
+            continue
+        try:
+            raw = path.read_bytes()[:max_file_bytes]
+        except OSError as e:
+            out["errors"].append("could not read %s: %s" % (path.name, type(e).__name__))
+            out["files_skipped"] += 1
+            continue
+        try:
+            text_in = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            text_in = raw.decode("utf-8", errors="replace")
+        # HTTrack's local index and cookie jar describe the copier, not the target.
+        if kind == "html" and is_httrack_index_html(text_in):
+            out["files_skipped"] += 1
+            continue
+        if path.name.lower() == "cookies.txt" and is_httrack_cookie_file(path):
+            out["files_skipped"] += 1
+            continue
+        title = ""
+        body = ""
+        if kind == "html":
+            extracted = extract_page(text_in)
+            title = extracted.get("title") or ""
+            body = extracted.get("text") or ""
+        else:
+            body = text_in
+            title = path.name
+        body = body.strip()
+        if not body:
+            out["files_skipped"] += 1
+            continue
+        if total + len(body) > max_total_bytes:
+            out["truncated"] = True
+            out["files_skipped"] += 1
+            continue
+        total += len(body)
+        try:
+            rel = str(path.relative_to(root).as_posix())
+        except ValueError:
+            rel = path.name
+        url = clone_file_url(rel, start_url, from_deobf=from_deobf)
+        out["pages"].append({
+            "url": url,
+            "title": title,
+            "text": body,
+            "source_path": rel,
+            "kind": kind,
+            "from_deobf": from_deobf,
+        })
+
+    if ocr.is_dir():
+        for path in _iter_clone_files(ocr):
+            if path.suffix.lower() != ".txt":
+                continue
+            out["files_considered"] += 1
+            if len(out["pages"]) >= max_files:
+                out["truncated"] = True
+                out["files_skipped"] += 1
+                continue
+            try:
+                size = path.stat().st_size
+            except OSError:
+                out["files_skipped"] += 1
+                continue
+            if size <= 0:
+                out["files_skipped"] += 1
+                continue
+            try:
+                raw = path.read_bytes()[:max_file_bytes]
+            except OSError as e:
+                out["errors"].append("could not read %s: %s" % (path.name, type(e).__name__))
+                out["files_skipped"] += 1
+                continue
+            try:
+                body = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                body = raw.decode("utf-8", errors="replace")
+            body = body.strip()
+            if not body:
+                out["files_skipped"] += 1
+                continue
+            if total + len(body) > max_total_bytes:
+                out["truncated"] = True
+                out["files_skipped"] += 1
+                continue
+            total += len(body)
+            try:
+                rel = str(path.relative_to(ocr).as_posix())
+            except ValueError:
+                rel = path.name
+            cite = rel[:-4] if rel.lower().endswith(".txt") else rel
+            # PDF pages are written as <file>.page-N.txt
+            cite = re.sub(r"\.page-\d+$", "", cite)
+            url = clone_file_url(cite, start_url)
+            out["pages"].append({
+                "url": url,
+                "title": path.name,
+                "text": body,
+                "source_path": "ocr/" + rel,
+                "kind": "text",
+                "from_deobf": False,
+                "from_ocr": True,
+            })
+    return out
+
+
+def index_offline_tree(
+    job_dir: str | Path,
+    *,
+    sketch_id: str,
+    start_url: str = "",
+    job_id: str = "",
+    campaign_id: str = "",
+    indexer: Any = None,
+    max_files: int = 0,
+    max_file_bytes: int = 0,
+    max_total_bytes: int = 0,
+    max_chunks: int = 0,
+) -> Dict[str, Any]:
+    """Index a Site Clone tree into the Prompt-tab company-site collection.
+
+    Never raises and never contacts the target. Replaces previously indexed
+    documents for this job_id or this site host, leaving other hosts in the
+    same campaign collection intact. Returns a status dict suitable for
+    storing on the clone job (ingested.site_rag).
+    """
+    caps = clone_index_caps()
+    max_chunks = max_chunks or caps["max_chunks"]
+    col = collection_name(sketch_id)
+    out: Dict[str, Any] = {
+        "ok": False,
+        "source": "site-clone",
+        "collection": col,
+        "chunks_indexed": 0,
+        "pages": 0,
+        "files_considered": 0,
+        "files_skipped": 0,
+        "truncated": False,
+        "used_deobf_js": False,
+        "dropped": 0,
+        "errors": [],
+        "job_id": str(job_id or ""),
+    }
+    if not (sketch_id or "").strip():
+        out["errors"].append("missing sketch_id; cannot index a per-campaign corpus")
+        return out
+
+    harvested = pages_from_clone_tree(
+        job_dir, start_url=start_url,
+        max_files=max_files, max_file_bytes=max_file_bytes,
+        max_total_bytes=max_total_bytes,
+    )
+    out["files_considered"] = harvested["files_considered"]
+    out["files_skipped"] = harvested["files_skipped"]
+    out["truncated"] = bool(harvested["truncated"])
+    out["used_deobf_js"] = bool(harvested["used_deobf_js"])
+    out["errors"].extend(harvested.get("errors") or [])
+    pages = harvested.get("pages") or []
+    out["pages"] = len(pages)
+    if not pages:
+        if not out["errors"]:
+            out["errors"].append("no HTML, text or JavaScript sources were eligible to index")
+        return out
+
+    size = _as_int(os.environ.get("SITE_CHUNK_CHARS"), _DEFAULT_CHUNK_CHARS)
+    overlap = _as_int(os.environ.get("SITE_CHUNK_OVERLAP"), _DEFAULT_CHUNK_OVERLAP)
+    indexed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    start = urlparse(start_url or "")
+    host = (start.hostname or "").lower().lstrip("www.")
+    docs: List[Dict[str, Any]] = []
+    for page in pages:
+        if len(docs) >= max_chunks:
+            out["truncated"] = True
+            break
+        body = page.get("text") or ""
+        for i, ch in enumerate(chunk_text(body, size=size, overlap=overlap)):
+            if len(docs) >= max_chunks:
+                out["truncated"] = True
+                break
+            docs.append({
+                "id": "clone:%s:%s#%d" % (job_id or host or "site",
+                                          page.get("url") or page.get("source_path"), i),
+                "text": ch["text"],
+                "metadata": {
+                    "url": page.get("url") or "",
+                    "page_title": page.get("title") or "",
+                    "heading": ch.get("heading") or "",
+                    "sketch_id": str(sketch_id or ""),
+                    "crawled_at": indexed_at,
+                    "chunk_ix": i,
+                    "source": "site-clone",
+                    "job_id": str(job_id or ""),
+                    "campaign_id": str(campaign_id or ""),
+                    "source_path": page.get("source_path") or "",
+                    "kind": page.get("kind") or "",
+                    "from_deobf": bool(page.get("from_deobf")),
+                    "clone_host": host,
+                    "in_scope": True,
+                },
+            })
+
+    try:
+        if indexer is None:
+            from rag_indexer import RAGIndexer
+            indexer = RAGIndexer()
+        matchers: List[Dict[str, Any]] = []
+        if job_id:
+            matchers.append({"job_id": str(job_id)})
+        if host:
+            matchers.append({"clone_host": host})
+            # A previous live crawl (now removed from Domain Recon) may have
+            # left documents whose url is on this host but that have no job_id.
+            # Drop those too so a clone replaces stale live text for this site.
+        if matchers:
+            # Also drop by URL host when we can parse it, for pre-clone corpora.
+            dropped = indexer.drop_documents(col, metadata_any=matchers)
+            # drop_documents cannot match "url host equals" unless we collect ids.
+            dropped += _drop_docs_for_host(indexer, col, host, keep_job_ids=None)
+            out["dropped"] = dropped
+        out["chunks_indexed"] = indexer.index_documents(col, docs)
+        out["ok"] = out["chunks_indexed"] > 0
+        if not out["ok"] and not out["errors"]:
+            out["errors"].append("indexing wrote no new chunks")
+    except Exception as e:                            # noqa: BLE001
+        out["errors"].append("site clone indexing failed: %r" % (e,))
+    return out
+
+
+def _drop_docs_for_host(indexer: Any, collection: str, host: str,
+                        keep_job_ids: Optional[Set[str]] = None) -> int:
+    """Drop existing company-site docs whose URL host matches ``host``."""
+    if not host or not hasattr(indexer, "_load_collection"):
+        return 0
+    try:
+        data = indexer._load_collection(collection)   # noqa: SLF001
+    except Exception:
+        return 0
+    ids = []
+    host_l = host.lower().lstrip("www.")
+    keep = keep_job_ids or set()
+    for i, doc_id in enumerate(data.get("ids") or []):
+        md = (data.get("metadatas") or [None] * (i + 1))[i] or {}
+        if keep and str(md.get("job_id") or "") in keep:
+            continue
+        url = str(md.get("url") or "")
+        uhost = (urlparse(url).hostname or md.get("clone_host") or "").lower().lstrip("www.")
+        if uhost == host_l:
+            ids.append(doc_id)
+    if not ids:
+        return 0
+    return indexer.drop_documents(collection, ids=ids)

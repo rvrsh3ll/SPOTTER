@@ -14,6 +14,9 @@
  *   - the happy path fires one object-body request per person with
  *     include_credentials + reveal_events, opens the modal, and does not persist
  *     any cleartext
+ *   - the dossier card's Super-Enrich button runs the same call for the open
+ *     person, re-reads that dossier on success, and does not re-read it when
+ *     the call fails
  *
  * What it CANNOT tell you: jsdom has no layout. One browser pass still owed.
  *
@@ -107,11 +110,13 @@ async function main() {
 
   /* ── Step 2: functions + shell present ─────────────────────────────── */
   section('Step 2 — functions and shell present');
-  ['superEnrichSelected', 'renderSuperEnrich', 'openSuperEnrich', 'closeSuperEnrich']
+  ['superEnrichSelected', 'doSuperEnrich', 'renderSuperEnrich', 'openSuperEnrich', 'closeSuperEnrich']
     .forEach(fn => ok(typeof w[fn] === 'function', `${fn} is defined`, typeof w[fn]));
   ok(!!d.getElementById('se-dm'), '#se-dm modal shell exists');
   ok(!!d.getElementById('sedm-body'), '#sedm-body exists');
   ok(/superEnrichSelected\(\)/.test(html), 'Action-menu item wired to superEnrichSelected');
+  ok(/id="sebtn"[^>]*onclick="doSuperEnrich\(/.test(html),
+     'dossier card wires Super-Enrich to doSuperEnrich');
 
   /* ── Step 3: renderSuperEnrich shows report + caveat, no persistence ─ */
   section('Step 3 — renderSuperEnrich (plaintext shown, never persisted)');
@@ -216,6 +221,69 @@ async function main() {
   ok(!d.getElementById('se-dm').classList.contains('hidden'), 'report modal opened');
   ok(localStorageHasCleartext(w) === null, 'happy path persisted no cleartext',
      localStorageHasCleartext(w));
+
+  /* ── Step 6: dossier card runs the same pivot for one person ──────── */
+  section('Step 6 — dossier Super-Enrich button');
+  const dossier = {
+    identity: { id: 'ind-9', name: 'CN=Jane Doe', username: 'jdoe', email: 'jdoe@corp.local' },
+    personal: {}, professional: {}, social: {}, breach: {},
+    ad: { permissions: [], groups: [] }, beacons: [], credentials: {},
+  };
+  d.getElementById('lid').value = 'jdoe';
+  w.renderCard(dossier);
+  const seBtn = d.getElementById('sebtn');
+  ok(!!seBtn, 'pulled dossier renders a Super-Enrich button');
+  ok(seBtn && /doSuperEnrich\(/.test(seBtn.getAttribute('onclick') || ''),
+     'button calls doSuperEnrich for this person', seBtn && seBtn.getAttribute('onclick'));
+
+  let dossierReads = 0;
+  fetchCalls = []; toasts.length = 0;
+  w.closeSuperEnrich();
+  w.fetchJson = async (url, opts) => {
+    fetchCalls.push({ url, opts });
+    if (/\/webhook\/dossier$/.test(url)) {
+      dossierReads++;
+      return { dossier };
+    }
+    return synthReport();
+  };
+  seBtn.click();
+  await sleep(40);
+  const seCalls = fetchCalls.filter(c => /\/webhook\/super-enrich$/.test(c.url));
+  ok(seCalls.length === 1, 'dossier button posts one super-enrich request', seCalls.length);
+  let sePayload = null;
+  try { sePayload = JSON.parse(seCalls[0].opts.body); } catch { /* */ }
+  ok(sePayload && sePayload.entity && sePayload.entity.id === 'ind-9', 'request carries the dossier node id',
+     JSON.stringify(sePayload && sePayload.entity));
+  ok(sePayload && sePayload.entity && sePayload.entity.label === 'CN=Jane Doe', 'request carries the dossier label');
+  ok(sePayload && sePayload.include_credentials === true && sePayload.reveal_events === true,
+     'dossier run asks for credentials and deep events');
+  ok(dossierReads === 1, 'a successful run re-reads the open dossier', dossierReads);
+  ok(!d.getElementById('se-dm').classList.contains('hidden'), 'dossier run opens the identity report');
+  ok(localStorageHasCleartext(w) === null, 'dossier run persisted no cleartext',
+     localStorageHasCleartext(w));
+  ok(!!d.getElementById('sebtn'), 'refreshed dossier still offers Super-Enrich');
+
+  /* A failed call wrote nothing, so the card is left as the operator left it. */
+  fetchCalls = []; dossierReads = 0; toasts.length = 0;
+  w.fetchJson = async (url, opts) => {
+    fetchCalls.push({ url, opts });
+    throw new Error('sidecar down');
+  };
+  const again = d.getElementById('sebtn');
+  again.click();
+  await sleep(40);
+  ok(fetchCalls.length === 1, 'failed dossier run does not re-read the dossier', fetchCalls.length);
+  ok(/Super-Enrich failed/.test(d.getElementById('sedm-body').textContent),
+     'failed dossier run shows the error in the report');
+  ok(toasts.some(t => t.t === 'err'), 'failed dossier run toasts an error', JSON.stringify(toasts));
+
+  fetchCalls = []; toasts.length = 0;
+  await w.doSuperEnrich('', '');
+  await sleep(10);
+  ok(fetchCalls.length === 0, 'empty subject does not call the webhook', fetchCalls.length);
+  ok(toasts.some(t => /No dossier subject/i.test(t.m)), 'empty subject explains why',
+     JSON.stringify(toasts));
 
   /* ── done ──────────────────────────────────────────────────────────── */
   console.log(`\n${failures ? 'FAILED' : 'OK'} — ${checks - failures}/${checks} checks passed`);

@@ -59,6 +59,9 @@ TARGETS = {
     "25": WORKFLOW_DIR / "25-vulnerability-context.json",
     "28": WORKFLOW_DIR / "28-adaptix-ingestor.json",
     "29": WORKFLOW_DIR / "29-analysis-correction.json",
+    "31": WORKFLOW_DIR / "31-tuoni-ingestor.json",
+    "35": WORKFLOW_DIR / "35-china-recon.json",
+    "36": WORKFLOW_DIR / "36-eyewitness.json",
 }
 
 # Flowsint's built-in node types. Neo4j labels are case-sensitive and
@@ -303,6 +306,7 @@ def run_checks() -> List[str]:
         ("01", ("Dedup Check", "Upsert Individual + Beacon", "Create Relationships")),
         ("21", ("Dedup Check", "Upsert Individual + Session", "Create Relationships")),
         ("28", ("Dedup Check", "Upsert Individual + Session", "Create Relationships")),
+        ("31", ("Dedup Check", "Upsert Individual + Session", "Create Relationships")),
     ):
         for node_name in node_names:
             code = nodes[wf_id].get(node_name, "")
@@ -362,6 +366,34 @@ def run_checks() -> List[str]:
     require_contains("28", "Create Relationships", n28_rel, "'HAS_BEACON'", failures)
     # A name-less Technology node makes GET /graph return 500 for the WHOLE sketch.
     require_contains("28", "Create Relationships", n28_rel, "'name': tech", failures)
+
+    # Workflow 31 checks — Tuoni poll mirrors Adaptix (WF28) invariants.
+    n31_dedup  = nodes["31"].get("Dedup Check", "")
+    n31_upsert = nodes["31"].get("Upsert Individual + Session", "")
+    n31_rel    = nodes["31"].get("Create Relationships", "")
+
+    require_contains("31", "Dedup Check", n31_dedup, "fc.get_nodes_by_type(", failures)
+    require_absent("31", "Dedup Check", n31_dedup, "fc.get_graph(", failures,
+                   why="full-graph read truncates at 100k nodes and breaks dedup")
+
+    for node_name, code in (("Upsert Individual + Session", n31_upsert),):
+        require_contains("31", node_name, code, "'nodeProperties.' + k", failures)
+
+    require_contains("31", "Upsert Individual + Session", n31_upsert,
+                     "node_type='individual'", failures)
+    require_absent("31", "Upsert Individual + Session", n31_upsert,
+                   "node_type='Individual'", failures,
+                   why="capitalised label is invisible to the dedup that reads 'individual'")
+
+    for key in ("'listener'", "'pid'", "'os_version'", "'arch'",
+                "'sleep_seconds'", "'jitter_pct'", "'is_admin'", "'last_checkin'"):
+        require_contains("31", "Upsert Individual + Session", n31_upsert, key + ":", failures)
+
+    require_contains("31", "Upsert Individual + Session", n31_upsert,
+                     "if v is not None and v != []", failures)
+
+    require_contains("31", "Create Relationships", n31_rel, "'HAS_BEACON'", failures)
+    require_contains("31", "Create Relationships", n31_rel, "'name': tech", failures)
 
     # Workflow 04 checks — attack-path scoring must stay exploit-aware.
     # WF04 used to score AD ACEs and nothing else, so a host with working public
@@ -495,12 +527,20 @@ def run_checks() -> List[str]:
     # workflow is long-running and deliberately degrades in several places, so a
     # syntax error or dropped invariant otherwise surfaces only when the operator
     # notices an empty Vulnerable Technology panel.
+    n14_obj = load_json(TARGETS["14"])
+    if any(n.get("name") == "Weekly Schedule" for n in n14_obj.get("nodes", [])):
+        failures.append("14: Weekly Schedule must not exist")
+    if "Weekly Schedule" in n14_obj.get("connections", {}):
+        failures.append("14: Weekly Schedule connection must not exist")
     n14 = nodes["14"].get("Enrich + Index Tech Context", "")
-    require_contains("14", "Enrich + Index Tech Context", n14,
-                     "fc.resolve_campaign_sketch(str(_sb.get('sketch_id') or ''))", failures)
+    # The Sunday schedule adopted the newest campaign and called NVD and MITRE
+    # from this host. Enrichment stays on the Tech Intel button, which sends a sketch.
+    require_contains("14", "Enrich + Index Tech Context", n14, "reason': 'no campaign sketch'", failures)
+    require_absent("14", "Enrich + Index Tech Context", n14, "fc.resolve_campaign_sketch(", failures,
+                   why="a body-less tech enrich must not adopt a campaign and leave from this host")
     require_absent("14", "Enrich + Index Tech Context", n14,
                    "os.environ.get('FLOWSINT_SKETCH_ID'", failures,
-                   why="scheduled enrichment must resolve the active campaign registry")
+                   why="the env fallback sketch is not a campaign")
     require_contains("14", "Enrich + Index Tech Context", n14, "_st.resolve_many([", failures)
     for key in ("'TECH_ENRICH_MAX_NODES'", "'CVE_MAX_PER_TECH'", "'POC_MAX_PER_CVE'",
                 "'POC_MIN_STARS'", "'POC_MIRROR_MAX_AGE_DAYS'"):
@@ -517,7 +557,18 @@ def run_checks() -> List[str]:
                      "_ix.index_asset_inventory(techs)", failures)
 
     # Workflow 03 checks
+    # The 03:15 schedule had no request, so it picked the newest campaign and
+    # called Maigret and LinkedIn from this host. Social enrichment stays, but
+    # only when a caller names a sketch (the dashboard, or ingest).
+    n03_obj = load_json(TARGETS["03"])
+    if any(n.get("name") == "Daily Sweep" for n in n03_obj.get("nodes", [])):
+        failures.append("03: Daily Sweep schedule must not exist")
+    if "Daily Sweep" in n03_obj.get("connections", {}):
+        failures.append("03: Daily Sweep connection must not exist")
     n03_social = nodes["03"].get("Social Enrichment", "")
+    require_contains("03", "Social Enrichment", n03_social, "reason': 'no campaign sketch'", failures)
+    require_absent("03", "Social Enrichment", n03_social, "fc.resolve_campaign_sketch(", failures,
+                   why="a body-less social run must not adopt a campaign on its own")
     require_contains("03", "Social Enrichment", n03_social, "single_label = (entity.get('label') or body.get('entity_label') or '').strip().lower()", failures)
     require_contains("03", "Social Enrichment", n03_social, "enabled_plugin_flows = [name for name, fid in plugin_flow_ids.items() if fid]", failures)
     require_contains("03", "Social Enrichment", n03_social, "if 'maigret' in enabled_plugin_flows and not p.get('maigret_enriched')", failures)
@@ -615,6 +666,7 @@ def run_checks() -> List[str]:
     # Titus must skip EyeWitness output: its "Default Creds" column and HTML source
     # would otherwise register as recovered credentials.
     require_contains("06", "Scan Credentials (Titus)", n06_titus, "eyewitness", failures)
+    require_contains("06", "Scan Credentials (Titus)", n06_titus, "gowitness", failures)
     # Titus base64-encodes the file into another webhook. A staged report over
     # the credential-scan cap must be skipped before that read.
     require_contains("06", "Scan Credentials (Titus)", n06_titus, "SPOTTER_CRED_SCAN_MAX_BYTES", failures)
@@ -622,6 +674,41 @@ def run_checks() -> List[str]:
     # what writes exploit availability and the per-host rollup the rest of SPOTTER
     # reads. Firing it must stay fire-and-forget, and must not gate ingest_ok.
     require_contains("06", "Parse Nessus", n06_nessus, "/webhook/vuln-context", failures)
+    # Vuln context is a local graph pass. It must stay sketch-only when the
+    # social enrich fire grows a proxy envelope.
+    require_contains("06", "Parse Nessus", n06_nessus,
+                     "data=_json.dumps({'sketch_id': sketch_id}).encode()", failures)
+    # Post-ingest social enrich used to fire with only sketch_id, so Maigret and
+    # LinkedIn left from this host. Detect Format is the only node that sees the
+    # upload body; each parser has to copy the envelope or Launch never sees it.
+    require_contains("06", "Detect Format", n06_detect, "_egress['proxy'] = body['proxy']", failures)
+    require_contains("06", "Detect Format", n06_detect, "_egress['opsec'] = body['opsec']", failures)
+    n06_launch = nodes["06"].get("Launch SPOTTER Flow", "")
+    require_contains("06", "Launch SPOTTER Flow", n06_launch, "_enrich['proxy'] = _sb['proxy']", failures)
+    require_contains("06", "Launch SPOTTER Flow", n06_launch, "_enrich['opsec'] = _sb['opsec']", failures)
+    require_contains("06", "Launch SPOTTER Flow", n06_launch,
+                     "_n8n_fire('/webhook/enrich-individual', _enrich)", failures)
+    require_contains("06", "Launch SPOTTER Flow", n06_launch,
+                     "_n8n_fire('/webhook/attack-path-analyze', {'sketch_id': sketch_id})", failures)
+    require_absent("06", "Launch SPOTTER Flow", n06_launch,
+                   "_n8n_fire('/webhook/enrich-individual', {'sketch_id': sketch_id})", failures,
+                   why="enrich-individual with only a sketch id leaves Maigret and LinkedIn from this host")
+    for _pname, _pvar in (
+        ("Parse SharpHound", "summary"),
+        ("Parse nmap", "result"),
+        ("Parse Amass", "result"),
+        ("Parse CSV", "result"),
+        ("Parse JSON", "result"),
+        ("Parse PingCastle", "summary"),
+        ("Parse Text (LLM)", "result"),
+        ("Parse Process List", "result"),
+        ("Parse CloudSchism", "summary"),
+        ("Parse Nessus", "summary"),
+        ("Parse EyeWitness", "summary"),
+    ):
+        _pcode = nodes["06"].get(_pname, "")
+        require_contains("06", _pname, _pcode, f"{_pvar}['proxy'] = _sb['proxy']", failures)
+        require_contains("06", _pname, _pcode, f"{_pvar}['opsec'] = _sb['opsec']", failures)
 
     # Workflow 25 checks. The rollup is the half that makes scan data reachable —
     # without it the findings sit in the graph connected to nothing.
@@ -677,6 +764,10 @@ def run_checks() -> List[str]:
         # The asset alias set the browser needs to make a mark made on the analysis
         # card match the Web tab's url key and the bucket list's endpoint key.
         "'keys':       sorted(_acand)",
+        # A scoped Live Analysis run is the whole sketch unless these stay.
+        # An empty focus_domains must keep today's campaign-wide scoring.
+        "body.get('focus_domains')",
+        "def _scope_keep",
     ):
         require_contains("10", "Fetch Graph + Run Analysis LLM", n10, _needle, failures)
 
@@ -691,9 +782,22 @@ def run_checks() -> List[str]:
                 "false-positive marks would stop excluding anything server-side")
 
     # Workflow 09 checks
+    # The 02:30 schedule had no request, so it adopted the newest campaign and
+    # called api.flare.io from this host. Flare stays on the dossier actions,
+    # which send a sketch and the campaign proxy.
+    n09_obj = load_json(TARGETS["09"])
+    if any(n.get("name") == "Daily Sweep" for n in n09_obj.get("nodes", [])):
+        failures.append("09: Daily Sweep schedule must not exist")
+    if "Daily Sweep" in n09_obj.get("connections", {}):
+        failures.append("09: Daily Sweep connection must not exist")
     n09_fetch = nodes["09"].get("Fetch Individuals + Flare Auth", "")
     n09_search = nodes["09"].get("Search Flare for Each Individual", "")
     n09_import = nodes["09"].get("Import Breach Nodes to Flowsint", "")
+    require_contains("09", "Fetch Individuals + Flare Auth", n09_fetch, "reason': 'no campaign sketch'", failures)
+    require_absent("09", "Fetch Individuals + Flare Auth", n09_fetch, "fc.resolve_campaign_sketch(", failures,
+                   why="a body-less Flare run must not adopt a campaign and call api.flare.io")
+    require_absent("09", "Import Breach Nodes to Flowsint", n09_import, "fc.resolve_campaign_sketch(", failures,
+                   why="a missing sketch must not write the Flare result into another campaign")
     require_contains("09", "Fetch Individuals + Flare Auth", n09_fetch, "auth_error_type", failures)
     require_contains("09", "Search Flare for Each Individual", n09_search, "search_error_types", failures)
     require_contains("09", "Search Flare for Each Individual", n09_search, "failed_individuals_count", failures)
@@ -710,15 +814,15 @@ def run_checks() -> List[str]:
     # Workflow 12 checks - "hosts in use" filter must not be silently reverted.
     # The coverage gate is the safety property: without it a graph that was never
     # backfilled would filter every device out and the Tech Intel tab would go dark.
-    n12_build = nodes["12"].get("Build Tech Inventory + Narratives", "")
-    require_contains("12", "Build Tech Inventory + Narratives", n12_build, "ACTIVITY_COVERAGE_STRICT", failures)
-    require_contains("12", "Build Tech Inventory + Narratives", n12_build, "activity_filter_applied", failures)
-    require_contains("12", "Build Tech Inventory + Narratives", n12_build, "no_timestamp_data", failures)
+    n12_build = nodes["12"].get("Build Tech Inventory", "")
+    require_contains("12", "Build Tech Inventory", n12_build, "ACTIVITY_COVERAGE_STRICT", failures)
+    require_contains("12", "Build Tech Inventory", n12_build, "activity_filter_applied", failures)
+    require_contains("12", "Build Tech Inventory", n12_build, "no_timestamp_data", failures)
     # The prune must cover `devices` too, or the edge loop re-admits stale hosts.
-    require_contains("12", "Build Tech Inventory + Narratives", n12_build,
+    require_contains("12", "Build Tech Inventory", n12_build,
                      "devices = {k: v for k, v in devices.items() if k in device_profiles}", failures)
-    require_contains("12", "Build Tech Inventory + Narratives", n12_build, "'total_devices_all'", failures)
-    require_contains("12", "Build Tech Inventory + Narratives", n12_build, "pasted_processes", failures)
+    require_contains("12", "Build Tech Inventory", n12_build, "'total_devices_all'", failures)
+    require_contains("12", "Build Tech Inventory", n12_build, "pasted_processes", failures)
     # vulnerable_tech's affected-host loop is SINGLE-HOP: it scans edges touching
     # the component and requires the far end to be an individual or a device. So
     # EXPOSES_SERVICE (device -> Service) is the only edge that can ever name the
@@ -726,8 +830,52 @@ def run_checks() -> List[str]:
     # reports no affected host. Verified offline: with EXPOSES_SERVICE the row
     # names the device, with IMPLEMENTED_IN alone it names nothing, because that
     # edge's far end is another component rather than a host.
-    require_contains("12", "Build Tech Inventory + Narratives", n12_build,
-                     "['USES_TECH', 'EXPOSES_SERVICE']", failures)
+    require_contains("12", "Build Tech Inventory", n12_build,
+                     "['USES_TECH', 'EXPOSES_SERVICE', 'IMPLEMENTED_IN']", failures)
+    # IMPLEMENTED_IN is Service -> Technology. The affected-host loop still
+    # ignores it; perimeter_tech hops it to copy the Service IP onto a
+    # Technology node that WF13 did not stamp ip/port on.
+    require_contains("12", "Build Tech Inventory", n12_build,
+                     "_otype == 'service'", failures)
+    require_contains("12", "Build Tech Inventory", n12_build,
+                     "_psvc_ips", failures)
+    # Clicking a Vulnerable Technology card has to name the host, the ports and
+    # the service. `port` is only the first port WF13 stamped; the rest live in
+    # `ports` (JSON) and `hostnames`. nmap's EXPOSES_SERVICE far end is an IP,
+    # so the affected-host loop has to accept that type or every nmap row ships
+    # with an empty host list.
+    require_contains("12", "Build Tech Inventory", n12_build,
+                     "_jlist(_tprops.get('hostnames'))", failures)
+    require_contains("12", "Build Tech Inventory", n12_build,
+                     "_jlist(_tprops.get('ports'))", failures)
+    require_contains("12", "Build Tech Inventory", n12_build,
+                     "'service_name': str(_tprops.get('name') or '')", failures)
+    require_contains("12", "Build Tech Inventory", n12_build,
+                     "_otype in ('device', 'ip')", failures)
+    # Perimeter Technology is the same object as Vulnerable Technology: host,
+    # ports, CVE IDs, matched AD devices. Without these the Tech Intel card
+    # only has a name and a dead CVE count.
+    require_contains("12", "Build Tech Inventory", n12_build,
+                     "'cves': _jlist(_pprops.get('cves'))", failures)
+    require_contains("12", "Build Tech Inventory", n12_build,
+                     "'hostnames': _phostnames[:10]", failures)
+    require_contains("12", "Build Tech Inventory", n12_build,
+                     "'ports': _pports[:40]", failures)
+    require_contains("12", "Build Tech Inventory", n12_build,
+                     "'devices': sorted(set(_pdevices))[:10]", failures)
+    require_contains("12", "Build Tech Inventory", n12_build,
+                     "'devices': sorted(set(_affected_devices))[:10]", failures)
+    # Tech Intel switches organization by the domain WF13 stamped on the node.
+    # Dropping it mixes every target into one list and the tab has nothing to
+    # select on. All three payloads (vulnerable, perimeter, cloud) must carry it.
+    require_contains("12", "Build Tech Inventory", n12_build,
+                     "def _node_domain(_props):", failures)
+    require_contains("12", "Build Tech Inventory", n12_build,
+                     "'domain': _node_domain(_tprops)", failures)
+    require_contains("12", "Build Tech Inventory", n12_build,
+                     "'domain': _node_domain(_pprops)", failures)
+    require_contains("12", "Build Tech Inventory", n12_build,
+                     "'domain': _node_domain(_cprops)", failures)
 
     # Workflow 13 checks - open cloud storage discovery
     n13 = nodes["13"].get("Run Domain OSINT + Breach Correlation", "")
@@ -805,6 +953,8 @@ def run_checks() -> List[str]:
     require_contains("13", "FOFA field entitlements", n13,
                      "'host,ip,port,protocol,title,server,os,country,region,city,link,domain,icp',", failures)
     require_contains("13", "FOFA field entitlements", n13, "result['fofa_status']", failures)
+    require_contains("13", "FOFA key paste", n13, "def _normalize_fofa_key(raw):", failures)
+    require_contains("13", "FOFA key paste", n13, "FOFA_KEY = _normalize_fofa_key(FOFA_KEY)", failures)
     require_contains("13", "FOFA field entitlements", n13,
                      "'fofa':   ['fofa_results', 'fofa_total', 'fofa_ports', 'fofa_products', 'fofa_status'],",
                      failures)
@@ -816,6 +966,23 @@ def run_checks() -> List[str]:
                      failures)
     require_contains("13", "Shodan status", n13, "proxies=THC_PROXIES", failures)
     require_contains("13", "Shodan status", n13, "headers=_shodan_headers", failures)
+    require_contains("13", "Shodan status", n13, "_note_shodan('blocked'", failures)
+    require_contains("13", "Shodan status", n13, "def _shodan_blocked_detail(http_status, where):", failures)
+    require_contains("13", "OSINT proxy bypass", n13, "SHODAN_BYPASS_PROXY", failures)
+    require_contains("13", "OSINT proxy bypass", n13, "FOFA_BYPASS_PROXY", failures)
+    require_contains("13", "OSINT proxy bypass", n13, "SHODAN_PROXIES = {}", failures)
+    require_contains("13", "OSINT proxy bypass", n13, "FOFA_PROXIES = {}", failures)
+    require_contains("13", "OSINT proxy bypass", n13, "proxies=SHODAN_PROXIES", failures)
+    require_contains("13", "OSINT proxy bypass", n13, "proxies=FOFA_PROXIES", failures)
+    require_contains("13", "OSINT proxy bypass", n13, "CENSYS_PROXIES", failures)
+    require_contains("13", "OSINT proxy bypass", n13, "proxies=CENSYS_PROXIES", failures)
+    require_contains("13", "OSINT proxy bypass", n13, "BINARYEDGE_PROXIES", failures)
+    require_contains("13", "OSINT proxy bypass", n13, "FLARE_PROXIES", failures)
+    require_contains("13", "OSINT proxy bypass", n13, "proxies=RDAP_PROXIES", failures)
+    require_contains("13", "OSINT proxy bypass", n13, "proxies=CT_PROXIES", failures)
+    require_contains("13", "OSINT proxy bypass", n13, "proxies=THC_API_PROXIES", failures)
+    require_contains("13", "OSINT proxy bypass", n13, "proxies=IPINFO_PROXIES", failures)
+    require_contains("13", "OSINT proxy bypass", n13, "proxies=GRAYHAT_PROXIES", failures)
 
     # ── Perimeter technologies ───────────────────────────────────────────────
     # WF13 must create first-class Technology nodes from perimeter recon. Before
@@ -844,6 +1011,10 @@ def run_checks() -> List[str]:
     # single-hop affected-host loop can resolve.
     require_contains("13", "perimeter technology", n13, "'IMPLEMENTED_IN')", failures)
     require_contains("13", "perimeter technology", n13, "'USES_TECH')", failures)
+    # Flat ip/port on the Technology node: WF12's perimeter_tech reads these
+    # so the Tech Intel popout can name the host without a Domain Recon cache.
+    require_contains("13", "perimeter technology", n13, "_tprops['ip'] = _ob['ip']", failures)
+    require_contains("13", "perimeter technology", n13, "_tprops['port'] = _ob['port']", failures)
     # Dedup must see BOTH spellings: fc.add_node preserves PascalCase
     # (WF01/13/21/28), batch_import lowercases (nmap / Nessus / process-list), and
     # get_nodes_by_type interpolates the label into a case-sensitive MATCH.
@@ -973,6 +1144,7 @@ def run_checks() -> List[str]:
     check_employment_evidence_catalog(failures)
     check_job_title_rules(failures)
     check_target_contact_is_proxied(failures)
+    check_campaign_proxy_guard(failures)
     check_title_match_ordering(nodes, failures)
 
     return failures
@@ -1066,6 +1238,23 @@ def check_title_match_ordering(nodes: Dict[str, Dict[str, str]],
             failures.append(
                 f"13/{node_name}: {bad} -- open roles must stay card data; an "
                 "unregistered nodeType 500s the entire sketch")
+
+    # Retrieved-content translation. site_rag / hh_client write *_translated
+    # siblings; a whitelist that copies only the original keys makes the
+    # dashboard look like translation never ran.
+    require_contains("13", node_name, code,
+                     "'chunks_translated': _site.get('chunks_translated', 0)",
+                     failures)
+    require_contains("13", node_name, code,
+                     "'job_title_translated': p.get('job_title_translated', '')",
+                     failures)
+    require_contains("13", node_name, code,
+                     "'job_title_translated': _p.get('job_title_translated', '')",
+                     failures)
+    require_contains("13", node_name, code, "SITE_FETCH_PDF", failures)
+    require_contains("13", node_name, code,
+                     "os.environ['SITE_FETCH_PDF'] = str(SITE_FETCH_PDF)",
+                     failures)
 
 
 def check_job_title_rules(failures: List[str]) -> None:
@@ -1166,11 +1355,11 @@ def check_high_value_tech_catalog(failures: List[str]) -> None:
         if re.search(r"HIGH_VALUE_TECH\s*(:[^=]+)?=\s*[{[]", text):
             failures.append(f"{rel}: contains an inline high-value technology list")
 
-    n12_code = code_nodes(json.loads(TARGETS["12"].read_text())).get("Build Tech Inventory + Narratives", "")
+    n12_code = code_nodes(json.loads(TARGETS["12"].read_text())).get("Build Tech Inventory", "")
     if "from high_value_tech import HIGH_VALUE_TECH" not in n12_code:
-        failures.append("WF12 Build Tech Inventory + Narratives must import HIGH_VALUE_TECH from high_value_tech")
+        failures.append("WF12 Build Tech Inventory must import HIGH_VALUE_TECH from high_value_tech")
     if re.search(r"HIGH_VALUE_TECH\s*=\s*[{[]", n12_code):
-        failures.append("WF12 Build Tech Inventory + Narratives contains an inline high-value technology list")
+        failures.append("WF12 Build Tech Inventory contains an inline high-value technology list")
 
 
 def check_individual_lookup(failures: List[str]) -> None:
@@ -1627,7 +1816,7 @@ def check_asset_label_catalog(failures: List[str]) -> None:
     # 5. The workflow code nodes that must import it.
     for wf_id, node_name in (("04", "Fetch Full Graph"),
                              ("04", "Score Attack Paths"),
-                             ("12", "Build Tech Inventory + Narratives")):
+                             ("12", "Build Tech Inventory")):
         code = code_nodes(json.loads(TARGETS[wf_id].read_text())).get(node_name, "")
         if "from asset_labels import" not in code:
             failures.append(f"{wf_id}/{node_name}: must import from asset_labels")
@@ -1639,9 +1828,9 @@ def check_asset_label_catalog(failures: List[str]) -> None:
     #    'Technology', which left the CVE-count and vulnerable-tech blocks dead on
     #    any graph written by the fc.add_node writers.
     n12 = code_nodes(json.loads(TARGETS["12"].read_text())).get(
-        "Build Tech Inventory + Narratives", "")
+        "Build Tech Inventory", "")
     if "list(TECH_LABELS)" not in n12:
-        failures.append("12/Build Tech Inventory + Narratives: the node fetch must "
+        failures.append("12/Build Tech Inventory: the node fetch must "
                         "expand list(TECH_LABELS), not a hand-written subset")
 
     # 7. The chat tool must compare nodeType case-INSENSITIVELY. It used to use a
@@ -2110,21 +2299,16 @@ def _url_template(node: Any) -> str:
 
 
 def check_target_contact_is_proxied(failures: List[str]) -> None:
-    """Nothing in WF13 may contact the TARGET off the campaign proxy.
+    """WF13 must not open a connection to the engagement target.
 
-    WF13's website-title probe called `req.get(f'https://{domain}')` with no
-    `proxies=` from the day it was written. On a Russian defence-sector target,
-    on a campaign whose Tor egress was configured precisely to prevent it, every
-    single run therefore touched the target from this host's real IP -- and the
-    leak was invisible because the proxied site_rag crawl beside it returned
-    nothing while the title arrived anyway.
+    The homepage title GET and the no-key HTTP probes used to run inside this
+    workflow. They are listed on direct_calls and run from the Active tab, so
+    the operator sees them and they stay on the campaign proxy path (Site Clone).
+    A domain in a query string is still a third-party lookup ABOUT the target
+    (Shodan, CertKit, Flare). Those are covered by install_egress_guard.
 
-    The pin is deliberately the RULE and not that one line: a check for
-    `proxies=` near the old line number would not stop the next such call site
-    being added. It is scoped to the URL's NETLOC because that is what "we
-    contacted the target" means -- a domain in a query string is a third-party
-    lookup ABOUT the target (Shodan, CertKit, Flare), which is a different
-    decision and correctly unproxied today.
+    A URL passed as a bare name is not visible to this walk. scripts/smoke_workflow13.py
+    asserts that a run makes no GET whose host is the engagement domain.
     """
     try:
         wf = load_json(TARGETS["13"])
@@ -2132,8 +2316,9 @@ def check_target_contact_is_proxied(failures: List[str]) -> None:
         failures.append(f"WF13: unreadable ({exc})")
         return
 
-    seen = 0
+    codes = []
     for node_name, code in code_nodes(wf).items():
+        codes.append(code)
         try:
             tree = ast.parse(code)
         except SyntaxError:
@@ -2153,23 +2338,54 @@ def check_target_contact_is_proxied(failures: List[str]) -> None:
                      for n in group.split("|")}
             if not names & TARGET_URL_NAMES:
                 continue
-            seen += 1
-            if not any(k.arg == "proxies" for k in call.keywords):
-                failures.append(
-                    f"WF13 {node_name} line {call.lineno}: {tmpl[:60]!r} builds its "
-                    f"HOST from the target and passes no proxies= — that request "
-                    f"leaves from this host's real IP. Pass proxies=THC_PROXIES "
-                    f"(and headers with THC_USER_AGENT), or route it through "
-                    f"site_rag, which is already proxied."
-                )
-    if not seen:
-        # A guard that matches nothing passes forever. If the target variable is
-        # ever renamed, this says so instead of going quietly blind.
+            failures.append(
+                f"WF13 {node_name} line {call.lineno}: {tmpl[:60]!r} builds its "
+                f"HOST from the target. Do not fetch it here. Append a direct_calls "
+                f"row (tool http-get) so the Active tab can run it."
+            )
+    blob = "\n".join(codes)
+    if "_defer_direct(domain, 443, 'website-title', 'https')" not in blob:
         failures.append(
-            "WF13: no request whose host is built from the target was found at "
-            "all — check_target_contact_is_proxied has gone blind (renamed "
-            "variable? add it to TARGET_URL_NAMES)"
+            "WF13: the homepage title fetch must be listed for the Active tab "
+            "via _defer_direct(domain, 443, 'website-title', 'https')"
         )
+    if "'direct_calls'" not in blob and '"direct_calls"' not in blob:
+        failures.append("WF13: direct_calls is missing from the domain-recon result")
+
+
+def check_campaign_proxy_guard(failures: List[str]) -> None:
+    """A configured campaign proxy has to cover every external lookup.
+
+    Target-host calls are pinned separately. This pins the guard that forces
+    the same proxy onto third-party APIs (Shodan, certificate transparency,
+    Flare, NVD) and the socks5:// rewrite that stops a local DNS lookup.
+    """
+    # Paths, not TARGETS: WF27 is absent from that map on purpose (its
+    # top-level return is a SyntaxError until n8n wraps the node).
+    expected = {
+        "13-domain-recon.json": ("install_egress_guard(req, THC_PROXIES, kill_switch=", "coerce_remote_dns"),
+        "09-flare-ingestor.json": ("install_guard_from_body(requests, body", "install_egress_guard(requests, proxies_dict", "kill_switch"),
+        "03-enrichment-orchestrator.json": ("coerce_remote_dns", "_li_body['proxy_url']", "kill_switch"),
+        "27-super-enrich.json": ("install_egress_guard(req, PROXIES, kill_switch=", "_li_body['proxy_url']", "kill_switch"),
+        "14-tech-context-indexer.json": ("install_guard_from_body(_req, _sb)",),
+        "30-russian-corporate-intel.json": ("install_guard_from_body(req, body", "kill_switch"),
+        "32-site-clone.json": ('body.get("kill_switch")',),
+        "35-china-recon.json": ("install_guard_from_body(requests, body)", "kill_switch_from_body(body)"),
+        "36-eyewitness.json": ('body.get("kill_switch")', "parse_eyewitness_directory"),
+    }
+    for filename, needles in expected.items():
+        try:
+            wf = load_json(WORKFLOW_DIR / filename)
+        except Exception as exc:  # noqa: BLE001
+            failures.append(f"{filename}: unreadable ({exc})")
+            continue
+        blob = "\n".join(code_nodes(wf).values())
+        for needle in needles:
+            if needle not in blob:
+                failures.append(
+                    f"{filename}: missing {needle!r} — a campaign proxy would not "
+                    f"cover this workflow's external calls"
+                )
 
 
 def check_task_runner_env(failures: List[str]) -> None:
@@ -2205,6 +2421,11 @@ def check_task_runner_env(failures: List[str]) -> None:
                 # "not configured" forever. BRC4_SERVER_TZ_OFFSET_HOURS is the
                 # standing proof that an unlisted var stays silently inert.
                 "ADAPTIX_API_URL", "ADAPTIX_USERNAME", "ADAPTIX_PASSWORD",
+                # WF31's fetch node reads all three; same silent-noop trap as WF28.
+                "TUONI_API_URL", "TUONI_USERNAME", "TUONI_PASSWORD",
+                # WF36's status node reads both. Unlisted, the poll names the
+                # scanner unreachable and never imports the report.
+                "EYEWITNESS_API_URL", "EYEWITNESS_DATA",
                 # WF13's org source. HH_USER_AGENT unlisted is the nastiest of
                 # these: hh_client refuses API mode without it, so the block
                 # silently drops back to scraping and an operator who configured
@@ -2233,6 +2454,12 @@ def check_task_runner_env(failures: List[str]) -> None:
                 "SITE_ENABLED", "SITE_MAX_PAGES", "SITE_MAX_DEPTH",
                 "SITE_DELAY_MS", "SITE_MAX_BYTES_PER_PAGE", "SITE_MAX_SECONDS",
                 "SITE_TIMEOUT", "SITE_CHUNK_CHARS", "SITE_CHUNK_OVERLAP",
+                "SITE_FETCH_PDF",
+                "TRANSLATE_API_URL", "TRANSLATE_ENABLED", "TRANSLATE_TARGET_LANG",
+                "TRANSLATE_ON_INGEST", "TRANSLATE_OCR_ENABLED",
+                "TRANSLATE_OCR_ON_INGEST", "TRANSLATE_MAX_CHARS",
+                "TRANSLATE_MAX_CHUNKS", "TRANSLATE_TIMEOUT",
+                "TRANSLATE_OCR_MAX_PAGES",
                 # Unlisted, the egress preflight falls back to its module
                 # default and an operator who set it to 0 to skip it would
                 # never see that take effect.
@@ -2265,11 +2492,19 @@ def check_task_runner_env(failures: List[str]) -> None:
     # nessus_context is imported DIRECTLY by WF25's code nodes, so unlike
     # nessus_parser (which upload_router reaches internally) its absence here is a
     # run-time death, not a theoretical one.
-    for mod in ("upload_router", "flowsint_client", "sharphound_parser", "pingcastle_parser",
+    for mod in ("upload_router",
+                # Imported directly by WF06 Detect Format. The import sits
+                # inside the staged-upload branch, but the runner scans the
+                # node statically, so a missing entry rejects every upload
+                # before line 1 and the webhook returns HTTP 200 with an
+                # empty body.
+                "ingest_staging",
+                "flowsint_client", "sharphound_parser", "pingcastle_parser",
                 "nessus_parser", "nessus_context",
                 "spotter_campaign_acl", "spotter_settings", "spotter_notify",
-                "spotter_cache", "analysis_history", "cobalt_normalizer", "brc4_normalizer",
+                "spotter_cache", "spotter_proxy", "analysis_history", "cobalt_normalizer", "brc4_normalizer",
                 "adaptix_normalizer",
+                "tuoni_normalizer",
                 "c2_common", "high_value_tech", "asset_labels", "cve_client",
                 # Both are imported DIRECTLY by WF13's org block, so their
                 # absence kills the node before line 1 with "Security violations
@@ -2293,9 +2528,13 @@ def check_task_runner_env(failures: List[str]) -> None:
                 # certificate-transparency source alongside the inline CertKit
                 # call. Its absence kills the node the same way as the others.
                 "certcreep",
+                "site_clone", "site_clone_analyze", "site_clone_ingest",
                 # Imported directly by WF05 and WF08. A missing entry is a
                 # security violation before line 1; try/except does not save it.
-                "individual_lookup"):
+                "individual_lookup",
+                # Imported by site_rag / hh_client / eyewitness_parser at
+                # ingest time so a Russian crawl indexes English chunks.
+                "spotter_translate"):
         if mod not in external:
             failures.append(f"n8n-task-runners.json: {mod} missing from N8N_RUNNERS_EXTERNAL_ALLOW")
     _check_certcreep_ru_source(failures)
@@ -2312,7 +2551,15 @@ def _check_certcreep_ru_source(failures: List[str]) -> None:
     if "source=_cc_source" not in code:
         failures.append("WF13: CertCreep collect() must be called with the selected source")
     helper = (REPO_ROOT / "scripts" / "certcreep.py").read_text(encoding="utf-8")
-    if 'if tld == "ru":' not in helper or 'return "precert"' not in helper:
+    # Contract: PRECERT_TLDS membership (expanded beyond .ru) forces precert.
+    # The old literal `if tld == "ru":` was replaced by the set; pin the set
+    # and require "ru" still be a quoted member so a later trim cannot drop it.
+    if (
+        "PRECERT_TLDS" not in helper
+        or '"ru"' not in helper
+        or 'if tld in PRECERT_TLDS:' not in helper
+        or 'return "precert"' not in helper
+    ):
         failures.append("scripts/certcreep.py: a .ru TLD must force source precert")
 
 

@@ -59,8 +59,10 @@ MACHINE = [
     "VLLM_API_KEY",
     "EMBEDDING_API_KEY",
     "TUNNEL_API_TOKEN",
+    "SPOTTER_OPERATOR_STATE_KEY",
     "FLOWSINT_API_KEY",
     "OWUI_ADMIN_PASSWORD",
+    "FLOWSINT_ADMIN_PASSWORD",
 ]
 
 # Third-party accounts. Billable and attributable, but not engagement-specific,
@@ -69,7 +71,14 @@ VENDORS = [
     "FLARE_API_KEY",
     "FLARE_TENANT_ID",
     "FOFA_API_KEY",
+    "ZOOMEYE_API_KEY",
+    "CNBIZAPI_KEY",
+    "TIANYANCHA_API_KEY",
+    "ZHIPIN_COOKIE",
     "SHODAN_API_KEY",
+    "CENSYS_API_ID",
+    "CENSYS_API_SECRET",
+    "BINARYEDGE_API_KEY",
     "GRAYHATWARFARE_API_KEY",
     "NVD_API_KEY",
     "TAVILY_API_KEY",
@@ -77,6 +86,8 @@ VENDORS = [
     "HH_APP_TOKEN",
     "HH_CLIENT_ID",
     "HH_CLIENT_SECRET",
+    "REVENG_API_KEY",
+    "TELEGRAM_BOT_TOKEN",
 ]
 
 # Reaches live operator infrastructure. Narrowest tier, shortest life.
@@ -84,6 +95,8 @@ ENGAGEMENT = [
     "CS_API_TOKEN",
     "ADAPTIX_USERNAME",
     "ADAPTIX_PASSWORD",
+    "TUONI_USERNAME",
+    "TUONI_PASSWORD",
     "BRC4_WEBHOOK_TOKEN",
     "SLACK_WEBHOOK_URL",
 ]
@@ -129,6 +142,29 @@ _SECRET_SHAPED_RE = re.compile(
 
 CONFIG = "config"
 UNKNOWN_SECRET = "unknown-secret"
+
+# FOFA's personal-center page shows "API Key: <32-hex>" next to an avatar URL.
+# Pasting that whole line as FOFA_API_KEY makes every search return
+# [-700] 账号无效. The API key itself is 32 hex; pull it out of the common
+# paste shapes so a labelled dump still authenticates.
+_FOFA_KEY_RE = re.compile(r"[0-9a-fA-F]{32}")
+_FOFA_QUERY_KEY_RE = re.compile(r"(?:[?&](?:key|api_key)=)([0-9a-fA-F]{32})", re.I)
+
+
+def normalize_fofa_key(raw: str) -> str:
+    """Return a 32-hex FOFA key from a raw secret, or the stripped input."""
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    if _FOFA_KEY_RE.fullmatch(s):
+        return s
+    m = _FOFA_QUERY_KEY_RE.search(s)
+    if m:
+        return m.group(1)
+    m = _FOFA_KEY_RE.search(s)
+    if m:
+        return m.group(0)
+    return s
 
 
 def classify(key: str) -> str:

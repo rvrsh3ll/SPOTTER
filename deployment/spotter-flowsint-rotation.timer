@@ -1,0 +1,11 @@
+[Unit]
+Description=Check the Flowsint token every 12 hours (renews only near expiry)
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=12h
+RandomizedDelaySec=30
+Persistent=true
+
+[Install]
+WantedBy=timers.target

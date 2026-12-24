@@ -1,7 +1,7 @@
 # SPOTTER
 ## Continuous OSINT & Red Team Recon Platform
 
-Self-hosted, operator-facing intelligence platform for authorized red team engagements. Ingests data from Cobalt Strike, **Brute Ratel**, **Adaptix C2**, SharpHound/BloodHound, PingCastle, nmap, Amass, Nessus, EyeWitness, **ScoutSuite**, **subfinder/httpx JSON-lines**, Flare.io, CSV, and plain-text recon; correlates everything into interactive Individual dossiers in a Neo4j-backed graph via **Flowsint**; runs a continuous OODA Loop through **n8n** automation workflows; and provides a natural-language query interface via **Open WebUI** over a local **vLLM** server.
+Self-hosted, operator-facing intelligence platform for authorized red team engagements. Ingests data from Cobalt Strike, **Brute Ratel**, **Adaptix C2**, **Tuoni**, SharpHound/BloodHound, PingCastle, nmap, Amass, Nessus, EyeWitness, **ScoutSuite**, **subfinder/httpx JSON-lines**, Flare.io, CSV, and plain-text recon; correlates everything into interactive Individual dossiers in a Neo4j-backed graph via **Flowsint**; runs a continuous OODA Loop through **n8n** automation workflows; and provides a natural-language query interface via **Open WebUI** over a local **vLLM** server.
 
 > **Authorization required.** Designed for use under documented Rules of Engagement on authorized engagements only.
 
@@ -64,8 +64,12 @@ feature and is inert when absent — see INSTALL.md §1:
 
 - Cobalt Strike Team Server with REST API enabled (for workflow 01)
 - Adaptix C2 teamserver reachable from this host, plus an operator account (for workflow 28)
+- Tuoni C2 teamserver reachable from this host, plus an operator account (for workflow 31)
 - Flare.io API key (for workflow 09)
 - FOFA.io API key (for workflow 13)
+- Shodan API key (optional, for workflow 13 — keyless InternetDB mode works without it)
+- Censys API credentials (optional, free tier — enriches Shodan results in workflow 13)
+- BinaryEdge API key (optional, free tier — enriches FOFA results in workflow 13)
 - SerpAPI key, or a Tavily key, or both (for workflow 13's `org` source — either
   one enables the LinkedIn provider independently)
 
@@ -323,6 +327,16 @@ cd ew-out && zip -r ../ew-out.zip .                              # zip the whole
 `--single` and `--validate-urls` are skipped on purpose: they do not write `Requests.csv`
 or `ew.db`, which the parser needs.
 
+**From the Active tab**, Targets → Assets → **EyeWitness in Active** (and the same
+button on Domain Recon and an organization card) queues those web targets. Review
+the list and start the scan. EyeWitness runs in its own container, one list at a
+time, up to 80 URLs. Respect OPSEC wraps the browser in proxychains with remote
+DNS. Loopback stays off that proxy so ChromeDriver can listen on localhost.
+Upstream EyeWitness applies `--proxy-ip` to its header fetch only, so the
+scan does not pass that flag. A finished run is imported as `Website` nodes and
+the screenshots show on the **Web** tab. This is a live scan. The Ingest path
+above is still how an EyeWitness directory produced outside SPOTTER gets in.
+
 **Upload it** on the Ingest tab (WF06 sniffs the ZIP's members — `Requests.csv` / `ew.db` /
 `screens/*.png` — and routes it to the EyeWitness parser). A ZIP over 32 MB is chunked
 to disk first; one over the 1 GB in-runner cap is left there and the ack names the host
@@ -351,14 +365,45 @@ task-runners container (`/data/screenshots`) and read-only into nginx
 (`/usr/share/nginx/screens`). Nginx serves it at **`/screenshots/`, behind the auth gate**
 — screenshots are client engagement data and never leave the session. The directory is
 git-ignored (only a `.gitkeep` is tracked) and must be writable by uid 1000 (the runner
-uid). After changing the mounts or `nginx.conf`, **recreate** (not just restart) the
+uid). The directory itself is mode `0755`: nginx runs as uid 101, and a `0770`
+root makes every card say the screenshot is missing. After changing the mounts or `nginx.conf`, **recreate** (not just restart) the
 `task-runners` and `spotter-ui` containers.
 
 Credential scanning (Titus/WF11) skips EyeWitness uploads on purpose — the `Default Creds`
 column and captured HTML would otherwise register as recovered credentials.
 
+The Ingest tab's **Context** note is stored on every website from that upload
+(`ingest_context`). The Web tab shows it on the card and in the detail view.
+The Prompt tab reads it through `get_web_inventory` and `search_intel`. OCR
+text from **OCR & translate** (or from ingest, when `TRANSLATE_OCR_ON_INGEST`
+is on) is returned with the same inventory.
+
 Offline contract tests: `python3 scripts/smoke_eyewitness.py`,
+`python3 scripts/smoke_gowitness.py`,
 `python3 scripts/smoke_workflow06.py`, and `node scripts/smoke_frontend_web.js`.
+
+---
+
+## GoWitness screenshot ingest
+
+SPOTTER also ingests [gowitness](https://github.com/sensepost/gowitness) output.
+Zip the directory that contains `gowitness.sqlite3` (v3 `results` or v2 `urls`)
+and `screenshots/`, and drop it on the Ingest tab. JSONL (`--write-jsonl`,
+file named `gowitness.jsonl` or sitting next to `screenshots/`) and the
+gowitness CSV writer are accepted too. A wide run uses the host script:
+
+```bash
+python3 scripts/ingest_gowitness.py --input ./gw-out --campaign demo-01 --dry-run
+python3 scripts/ingest_gowitness.py --input ./gw-out --campaign demo-01 \
+    --context "external VPN and camera sweep"
+```
+
+Each URL becomes the same built-in `Website` node EyeWitness writes, with
+`source=gowitness`, detected technologies, the interesting response headers
+(`Server`, `X-Powered-By`, `WWW-Authenticate`), and the screenshot URL. Login
+portals, management interfaces, VPN gateways and cameras are flagged
+high-value from the title, URL and technologies. The Context note and OCR
+text surface in the same Web and Prompt places as an EyeWitness run.
 
 ---
 
@@ -466,8 +511,11 @@ RETURN sp.nodeLabel, sp.nodeProperties.socid_uid, sp.nodeProperties.display_name
        sp.nodeProperties.region LIMIT 25;
 ```
 
-The Daily Sweep schedule trigger has no request body and so no campaign selection;
-it falls back to `SOCIAL_DEFAULT_REGIONS` (empty = global only).
+A run needs the campaign sketch on the request. The dashboard stamps `sketch_id`,
+and a body with none is skipped (`reason: no campaign sketch`). There is no daily
+schedule. When the caller names a sketch and sends no `social_regions` list, regions
+fall back to `SOCIAL_DEFAULT_REGIONS` (empty = global only). The backlog stays
+bounded by `SOCIAL_MAX_PER_RUN` (25) and the `social_enriched` flag.
 
 **Egress.** The regional sweeps probe VK / Odnoklassniki / Yandex / Weibo, and the
 extraction stage opens those profile pages directly. WF03 therefore honours the
@@ -482,6 +530,159 @@ Tuning: `SOCIAL_MAIGRET_REGION_TOP_SITES`, `SOCIAL_DEFAULT_REGIONS`,
 returns before either stage).
 
 ---
+
+## Active tab — Site Clone
+
+Activities that **touch the target directly** live in the **Active** tab. The first
+feature is **Site Clone**:
+
+1. Pick a URL from the campaign (Objectives org URLs/domains, the company-email
+   domain, Targets assets, or Domain Recon's current domain) or paste one.
+   **Send to Active** / **Clone in Active** buttons on those surfaces fill the form
+   without starting a job — review the caps first.
+2. Set max depth (default 2), connect timeout, overall time, byte and file caps,
+   whether to stay on the same host, whether to follow robots.txt (on by default),
+   which asset types to keep, and how far external assets may wander (default: none).
+   **Deobfuscate JavaScript** is on by default, with a separate job timeout
+   (default 180s) for the post-clone step.
+3. **Respect OPSEC profile** (on by default) sends the Infrastructure tab's
+   User-Agent, proxy/TOR settings and DNS resolvers with the job. Name lookups
+   are fail-closed: the job will not start if they would fall through to Docker
+   DNS, unless you check **Allow Docker DNS (leaks lookups)** (off by default).
+   See the DNS table below.
+4. Start the job. Progress, cancel and retry live in the job list (persisted on the
+   campaign, including export/import). When a job finishes, **Open findings** shows
+   the offline analysis, Workflow 32 then writes a subset of those findings into
+   the campaign sketch and indexes the offline tree (`mirror/`, recovered
+   JavaScript under `deobf/`, and OCR text under `ocr/`) into the Prompt tab's
+   per-campaign company-site corpus so you can search or chat over the clone
+   without contacting the target again. Ingested into the graph: emails and
+   names as Individuals, JS secret-shaped hits as Credentials (masked/hashed
+   only), JS endpoints as WebAssets (same-registrable endpoints also linked
+   `FOUND_ON` to the clone and any existing `{domain} (web)` apex), and HTML
+   generator meta as Technology. Phones, HTML/JS comments, hidden fields,
+   documents, EXIF and other categories are not graph nodes. The Prompt tab
+   reads them with `get_site_clone` (`category=comments` lists HTML and JS
+   comments) from the stored job, and reads the indexed pages with
+   `ask_company_website`. A finished clone does not
+   start Domain Recon by itself. Newly ingested people and credentials appear
+   in Targets / Dossier / Live Analysis after you refresh Targets or re-run
+   analysis. The Prompt tab inventory and `search_intel` also list finished
+   clone jobs.
+
+The clone runs inside the `spotter-site-clone` container, not on the host. Output
+lands in `data/clones/<campaignId>/<jobId>/`. The raw HTTrack tree is
+`mirror/`; recovered JavaScript is written next to it under `deobf/` and is
+never used to overwrite the mirror. After a compose update, rebuild that
+image: `./spotter compose up -d --build site-clone-api site-clone-deobf`. The Active tab talks
+to the worker through n8n workflow 32 (`POST /webhook/site-clone`). If Start
+clone fails with "Site Clone workflow not active" or n8n logs that the webhook
+is not registered, import and activate it:
+
+```bash
+sudo ./scripts/deploy_workflow.sh n8n-workflows/32-site-clone.json
+```
+
+`sudo ./spotter doctor` reports the same gap.
+
+After HTTrack finishes, Site Clone (when the option is on) recovers any cloned
+`.map` files that embed `sourcesContent`, then runs [webcrack](https://github.com/j4k0xb/webcrack)
+2.16.0 on `.js` / `.mjs` / `.cjs` files (2 MB and job file caps). Webpack and
+Browserify bundles are unpacked into `deobf/`. Each webcrack invocation has a
+hard timeout, a Node heap cap, and an address-space cap. Under OPSEC, webcrack
+runs in the `site-clone-deobf` worker (`network_mode: none` on the shared
+clone volume) so it has no container network; `unshare --net` is not used,
+because many hosts (Fedora/Nobara included) refuse it inside this container.
+If that worker is not running, webcrack is skipped and the job card names
+`sudo ./spotter compose up -d --build site-clone-deobf`. If webcrack is
+missing, times out or crashes, the job still finishes and the raw tree is
+analyzed; a warning is recorded on the job. Findings from recovered sources
+are tagged `deobfuscated=true` with the tool and version. Secret-shaped
+values are still redacted the same way as the rest of the analyzer.
+
+After deobfuscation, Site Clone (when **OCR images** is on, the default)
+runs Tesseract on cloned images under `mirror/` (JPEG, PNG, GIF, WebP,
+TIFF, BMP) and, when `pdftoppm` is present, on pages of image-based PDFs
+that have little extractable text. Caps default to 8 MiB per file, 40
+images per job, 15 seconds per image, and 5 pages per PDF (overridable
+via job options or `SPOTTER_OCR_*` env). Text is written under
+`job_dir/ocr/` and is mined for emails, phones, and secret-shaped
+strings with the same analyzers as the rest of the tree; those findings
+are tagged `ocr=true`. The Prompt-tab indexer also harvests `ocr/*.txt`.
+If Tesseract is missing or a file fails, the job still finishes
+(fail-open) and a warning is recorded. The sidecar ships Debian
+`tesseract-ocr`, `tesseract-ocr-eng`, and `poppler-utils`.
+
+Open findings on a finished job can **View source** for a finding that
+came from deobfuscated JavaScript, a sourcemap, or OCR: a read-only
+window of the recovered file (path under `deobf/` / `ocr/`, surrounding
+lines, secret-shaped strings scrubbed). The snippet is rendered as text
+and is never executed in the browser.
+
+**Files** on a job opens a folder browser for that clone. It lists
+`mirror/`, recovered JavaScript under `deobf/`, and OCR text under
+`ocr/`, one folder at a time. HTML and JavaScript are previewed as text
+with secret-shaped strings masked. Raster images (PNG, JPEG, GIF, WebP,
+BMP, ICO) preview in the page. Download saves the stored file.
+HTTrack's cache, unfinished `*.tmp` downloads, and its cookie jar are
+hidden, as are `status.json` and `proxychains.conf`. Listing and preview
+go through workflow 32 (`action=files`). The bytes are
+`GET /clone-files/<campaign>/<job>/<path>` on the dashboard, behind the
+same session as the rest of the UI, and only image types are served
+inline. After a change to this path, rebuild the clone API, recreate
+the dashboard nginx, and redeploy workflow 32:
+
+```bash
+sudo ./spotter compose up -d --build site-clone-api
+sudo ./spotter compose up -d --force-recreate spotter-ui
+sudo ./scripts/deploy_workflow.sh n8n-workflows/32-site-clone.json
+```
+
+JS-discovered API URLs and paths
+are written to the campaign sketch as WebAsset nodes. Endpoints on the
+same registrable domain as the cloned site are also linked to any
+existing org apex WebAsset (`{domain} (web)`); third-party hosts stay
+as separate WebAssets with provenance `site-clone` and
+`deobfuscated=true` when the hit came from recovered JavaScript.
+
+**DNS behaviour** when Respect OPSEC is on (Debian bookworm HTTrack 3.49.4
+does not do HTTP CONNECT for HTTPS, so Site Clone does not use HTTrack `-P`
+under OPSEC):
+
+| Proxy mode | Where origin DNS resolves | Job card |
+|---|---|---|
+| SOCKS5 | At the SOCKS proxy, via proxychains4 `strict_chain` + `proxy_dns` (socks5h semantics). The proxy endpoint hostname (usually a compose service name such as `ssh-tunnel-api`) is resolved once via Docker DNS to a numeric IP before the conf is written — proxychains-ng requires a numeric first hop. That lookup is not the target. | `DNS: via SOCKS5` |
+| TOR | At the Tor client, same proxychains4 path. | `DNS: via TOR` |
+| SSH tunnel (Use Tunnel as SOCKS Proxy) | Same as SOCKS5; OpenSSH `-D` is a SOCKS dynamic forward and resolves domain requests on the remote SSH host. | `DNS: via SOCKS5` |
+| HTTP proxy | At the HTTP proxy, via proxychains4 (`http` + `proxy_dns`, CONNECT carries the hostname). The proxy endpoint hostname is resolved to an IP the same way. Not HTTrack `-P`. | `DNS: via HTTP proxy` |
+| No proxy, Infrastructure resolvers set (plain IPs) | Those resolvers, via a per-job bind-mounted `resolv.conf` in a user+mount namespace (the container-global file is unchanged). | `DNS: 77.88.8.8` |
+| No proxy, DoH-only (or mixed) resolvers | In-tree Python stub on `127.0.0.N:53` doing RFC 8484 / JSON DoH (and UDP/DoT upstreams), pointed at by the per-job `resolv.conf`. | `DNS: DoH (dns.google)` |
+| No proxy, no resolvers, override off | Job is refused with a clear error. | — |
+| Allow Docker DNS (leaks lookups) | Docker embedded DNS (`127.0.0.11`). | `DNS: Docker (override)` |
+| Respect OPSEC off | Historical behaviour: Docker DNS; HTTP may use HTTrack `-P` (HTTPS still resolved locally on 3.49.4). | (no DNS label) |
+
+The frontend proxy envelope (`http_url` / `socks` + `socks_url`) is flattened
+in the clone sidecar so proxychains actually attaches. webcrack under OPSEC
+runs in the `site-clone-deobf` worker (`network_mode: none`). If that worker
+is not running, JavaScript deobfuscation is skipped rather than run with the
+container network. The same user-namespace restriction that blocks
+`unshare --net` can also block the no-proxy per-job `resolv.conf` path
+(`unshare --user --mount`); use a proxy, or **Allow Docker DNS (leaks
+lookups)**, if a no-proxy clone fails with "mount namespace not permitted".
+
+To verify OPSEC DNS on the host after rebuilding `site-clone-api` and
+`site-clone-deobf`: start a clone with Respect OPSEC on, no
+proxy, and an Infrastructure resolver such as Yandex `77.88.8.8`. The job card
+should show `DNS: 77.88.8.8`. Optionally confirm nothing leaks to Docker's
+embedded DNS:
+
+```bash
+# Identify the docker bridge, then watch for port 53 to the engine resolver
+# while a clone runs. There should be no queries for the *target* hostname
+# (service names like ssh-tunnel-api may still resolve there).
+ip -o -4 addr show | awk '/docker|br-/ {print}'
+sudo tcpdump -n -i docker0 udp port 53 or tcp port 53
+```
 
 ## Organization Intelligence (Live Analysis › Organization)
 
@@ -498,7 +699,7 @@ Run it from **Live Analysis → DOMAIN RECON ▾ → Enrich Organization**, or a
 | Source | Where it comes from | Needs a region? | Needs egress? | Needs a key? |
 |---|---|---|---|---|
 | **Vendors / partners** | The domain's own SPF `include:`, MX, NS and CNAME records, already collected by base recon | no | no | no |
-| **Website crawl** | The target's own site — the only source that works for a private company | no | yes | no |
+| **Website (moved)** | Live full-site crawl was removed from this card. Use **Active → Site Clone** (HTTrack, offline analysis, OPSEC-aware). The org card links there. A single proxied homepage title probe in Domain Recon remains. | no | yes | no |
 | **LinkedIn (via search)** | Google's index of `linkedin.com/company` and `linkedin.com/in`, read through SerpAPI | no | yes | SerpAPI |
 | **LinkedIn (via Tavily)** | The same LinkedIn pages, read through Tavily's semantic index. A *peer* of the SerpAPI provider, not a transport of it: it emits its own row, and when both keys are present **Tavily answers first and SerpAPI fills the gaps** | no | yes | Tavily |
 | **Open roles (Google Jobs)** | Postings the target is advertising, via SerpAPI's `google_jobs` engine, falling back to `site:linkedin.com/jobs/view`. The only vacancy source that is not region-gated | no | yes | SerpAPI |
@@ -589,6 +790,23 @@ So the operator's identifiers are now the input, and a match is now a decision:
   identity is the domain label alone (`maket-aero.test` → `maket aero`), which
   matches a job board poorly and returns thematic noise. The card prints *None of
   these came from Objectives* rather than an unexplained blank.
+* **Multiple target organizations.** Objectives has an **Additional Target
+  Organizations** section for broader campaigns that span several related
+  companies. Each card takes a name plus its domains, emails, URLs, technologies
+  and free-text notes, and has the same **ENRICH DOMAIN** action as the primary
+  Company Email field — it runs workflow 13 (Domain Recon) against that
+  organization's domains (up to five per click) and seeds the org-identity
+  fields with that card's name and email rather than the primary target's.
+  Live Analysis can run the same enrich for the organization in focus, or for
+  every configured domain.
+  **Send URLs to Active** still queues a Site Clone from the card. The primary
+  target above is always the first organization; the additional ones are sent
+  alongside the legacy single-org fields, so SPOTTER and the Analysis LLM can
+  map links and relationships between the organizations, their people and their
+  technology stacks. Every existing single-org consumer keeps reading the
+  primary target unchanged. Live Analysis › Domain Recon keeps one cached
+  record per domain and shows a domain switcher when more than one has been
+  configured or enriched.
 
 The same identifiers also widen the **employment gate** below: someone whose
 LinkedIn headline names the target's legal entity rather than its trading name
@@ -654,12 +872,10 @@ it is removed.
   Partners — Example Spend Specialists` does not. hh.ru's non-matching employers
   land here too; they used to become `related` wholesale, so a wrong pick
   published a stranger's competitors as the target's group structure.
-* **Website Intelligence** — what the crawl did: pages fetched, chunks indexed,
-  and **how many off-domain URLs the scope lock refused**. That last number is
-  shown rather than buried, because this crawler ignores robots.txt by design
-  and scope is the only thing keeping it off third parties. When it fetched
-  nothing, the block says which kind of nothing — unreachable, blocked, or a
-  site that genuinely had no readable page — in place of the RoE note.
+* **Website crawl** — the Organization card lists the website provider’s status
+  (ok, unreachable, blocked) with the crawl’s own note. It does not include a
+  Website Intelligence block. Pages crawled, chunks indexed, and off-domain
+  refusals stay in the Domain Recon report export.
 * **SEC EDGAR** — the filed record: legal name, CIK, SIC industry, entity type,
   state of incorporation, tickers and exchanges, former names, registered address,
   EIN, and a link to the 10-K the data came from. Everything else on this card is
@@ -1106,6 +1322,20 @@ global; a target's website corpus must not join them. Ask questions of it from
 the **Prompt** tab — the *Ask the Company Website* tool returns passages with the
 URL each came from.
 
+**The live Domain Recon / Organization enrichment crawl stays removed.** The
+Prompt-tab corpus is filled from a finished **Active → Site Clone**: WF32
+calls `site_rag.index_offline_tree()` on that job's `mirror/` (HTML and
+text), recovered JavaScript under `deobf/` when present, and OCR text under
+`ocr/`. The target is
+not contacted again. Per-file, per-job file-count, total-text and chunk caps
+bound a large tree (`SITE_CLONE_INDEX_MAX_*`). Re-cloning the same host
+replaces that host's documents; other hosts already indexed for the campaign
+are left in place. Until a clone has been indexed for a campaign, the tool
+says so rather than reading another campaign's corpus.
+
+Redeploy the Open WebUI tool after this change (`scripts/setup_openwebui.py`)
+so the empty-state hint points at Site Clone rather than Enrich Organization.
+
 **An unreachable target is not an empty one.** Before the crawl opens its
 budget it makes a single bounded request to the site root over the configured
 egress — the *preflight*. Any HTTP answer passes, a 403 included, because being
@@ -1225,12 +1455,12 @@ node    scripts/smoke_frontend_organization.js
 ## Domain Breach Credentials (Flare.io)
 
 > **Two different Flare passes, and only one of them is capped.** Workflow 13 sweeps a whole
-> *domain* in one paged request. Workflow 9 searches *per individual*, one request each — so
-> its unattended daily sweep is bounded by `FLARE_MAX_PER_RUN` (default 250), which searches
-> never-searched people first and then least-recently-searched, walking the population across
-> days. A targeted run from a dossier is exempt: the caller named who it wants. Set it to `0`
-> to disable the cap, and size it against the campaign — a large AD can hold tens of
-> thousands of individuals.
+> *domain* in one paged request. Workflow 9 searches *per individual*, one request each.
+> A campaign sweep is bounded by `FLARE_MAX_PER_RUN` (default 250), which searches
+> never-searched people first and then least-recently-searched. A request with no
+> `sketch_id` is skipped. There is no daily schedule. A targeted run from a dossier is
+> exempt: the caller named who it wants. Set the cap to `0` to disable it, and size it
+> against the campaign — a large AD can hold tens of thousands of individuals.
 
 Workflow 13's Flare pass searches every leaked credential for the target domain
 (`POST /astp/v2/credentials/_search`, `{"type":"domain","fqdn":…}`) and **pages
@@ -1251,6 +1481,10 @@ section's **Reveal & export all** button re-fetches Flare-only with
 `include_credentials` + `full_credentials`; that unmasked list is held in memory
 for viewing and the card's CSV/HTML/PDF export only, and is **never written back
 to `s.domainRecon`**. This mirrors the dossier's per-target unmask.
+
+Turn the whole Flare connection off from Configuration → *Third-party connections* → Flare.io (`FLARE_ENABLED=0`). Domain recon, individual ingest, and Super-Enrich then skip api.flare.io and say the module was disabled, instead of reporting that the domain had no credentials. The same panel gates the other third-party modules (Shodan, FOFA, Censys, Tavily, EDGAR, NVD, and the rest). Every switch defaults to on, and a value saved in the panel wins over the `.env` pin of the same name.
+
+Each of those vendors also has a *Bypass Proxy* switch under Configuration → *OSINT egress*. Off is the default, so the call keeps using the campaign proxy. On sends that one vendor's traffic from this host; the host address is then visible to the vendor. Censys does not follow the Shodan switch, and BinaryEdge does not follow the FOFA switch. Target probes and DNS stay on the campaign proxy. The kill switch still refuses the direct hop.
 
 Tuning (Configuration panel → *Flare breach export*, or `.env`):
 
@@ -1571,6 +1805,84 @@ while the timestamps stay frozen is the `edit_node` namespace bug, not a quiet t
 
 ---
 
+## Tuoni C2 teamserver poll
+
+Workflow 31 polls the Tuoni teamserver's REST API every five minutes and writes its agent
+roster into the campaign sketch as `C2Session` nodes — the same node type, the same
+`HAS_BEACON` / `USES_TECH` edges, and the same AGENTS tab as Cobalt Strike, Brute Ratel and
+Adaptix.
+
+Tuoni ([docs.tuoni.io](https://docs.tuoni.io), [tuoni.io](https://tuoni.io)) is a third-party
+Docker-native C2 aimed at cyber-defense exercises and authorized red teaming. It ships as a
+Community Edition (free) plus a Commercial tier; SPOTTER does **not** redistribute Tuoni
+binaries — see tuoni.io for licensing. Use only under documented Rules of Engagement.
+
+Two things differ from Adaptix (WF28) and cause most of the confusion:
+
+- **The base URL has NO path prefix.** Adaptix hangs every route off an operator-chosen
+  prefix (commonly `/endpoint`); Tuoni does not. `TUONI_API_URL` is just `scheme://host:port`
+  (default port **8443**), e.g. `https://10.0.0.5:8443`.
+- **Auth is HTTP Basic → Bearer.** `POST /api/v2/auth/login` takes an
+  `Authorization: Basic …` header (not a JSON body) and answers with a short-lived
+  `accessToken`. A rejected login is a plain **401** — no Adaptix-style 404 trap.
+
+It is a poll, not a push (WebSocket ingest is deferred): SPOTTER dials the teamserver
+outbound every five minutes. Tuoni's STOMP event bus is not used in v1 because its
+heartbeat topic carries little more than a GUID and the access JWT expires without
+renewing an open socket. `lastCallbackTime` on every `/api/v2/agents` poll is what keeps
+the AGENTS tab's live/stale/dead honest.
+
+### Setup
+
+**1. Confirm the teamserver is reachable from this host.** Either it routes directly, or you
+hold a forward:
+
+```bash
+ssh -N -L 8443:127.0.0.1:8443 <tuoni-host>
+```
+
+**2. Set the URL in `.env` and the credentials in the engagement tier.** The URL is config;
+username/password are secrets (CLI only today — the Admin UI Vendor API keys portal cannot
+set engagement C2 credentials):
+
+```bash
+# .env (config)
+TUONI_API_URL=https://10.0.0.5:8443     # or 127.0.0.1:8443 through the forward
+
+# engagement secrets
+python3 scripts/spotter_secret.py set TUONI_USERNAME --tier engagement
+python3 scripts/spotter_secret.py set TUONI_PASSWORD --tier engagement
+```
+
+**3. Recreate the containers.** Env is fixed at container creation, so editing `.env` alone
+changes nothing:
+
+```bash
+scripts/spotter_compose.sh up -d --force-recreate n8n task-runners
+```
+
+**4. Import/reload WF31** if it is not already loaded, then trigger it once manually in n8n
+rather than waiting for the schedule, and check the AGENTS tab's **Tuoni** filter.
+
+### Verifying an ingest landed
+
+```bash
+docker exec flowsint-neo4j-prod cypher-shell -u neo4j -p "$NEO4J_PASSWORD" \
+  "MATCH (s:C2Session) WHERE s.\`nodeProperties.c2_framework\` = 'tuoni'
+   RETURN count(s) AS agents, count(s.\`nodeProperties.last_checkin\`) AS with_checkin"
+```
+
+Then wait one poll cycle and run it again. `last_checkin` **must advance**.
+
+### What Tuoni does not send
+
+- **No process list** on the agent roster — leave `process_list` / `tech_stack` empty; the
+  upsert guard refuses to overwrite prior enrichment with empty lists.
+- **No parent-agent id** — no `PIVOTS_TO` edge is written.
+- **No victim-side external IP** — `external_ip` stays empty.
+
+---
+
 ## Quick Start
 
 > **Installing for the first time? Read [INSTALL.md](INSTALL.md) instead.**
@@ -1578,6 +1890,15 @@ while the timestamps stay frozen is the `edit_node` namespace bug, not a quiet t
 > account in the order they depend on each other, plus a troubleshooting table
 > keyed by symptom. The sections below document what that bootstrap does, step by
 > step, for when you need to do a piece of it by hand.
+>
+> After install, `sudo ./spotter check-flowsint` verifies everything campaign
+> sketch provisioning needs (Flowsint API, token, Neo4j) from n8n's point of view.
+> If it fails, new campaigns report "sketch provisioning failed" until it is fixed;
+> then use **Retry Provision** in the campaign panel.
+>
+> The Flowsint API token is self-signed with `AUTH_SECRET` and lasts
+> `FLOWSINT_TOKEN_DAYS` (default 365); see "Flowsint API token lifetime" in INSTALL.md
+> for how to renew it and the revocation trade-off.
 
 
 ### 1. Generate secrets
@@ -1618,11 +1939,14 @@ which prompts without echoing and writes it to the right encrypted tier:
 - `AUTH_SECRET` / `MASTER_VAULT_KEY_V1` / `NEO4J_PASSWORD` / `WEBUI_SECRET_KEY` / `N8N_PASSWORD` — generated by `setup-secrets.sh`
 - `CS_API_URL` / `CS_API_TOKEN` — your Cobalt Strike Team Server REST API
 - `ADAPTIX_API_URL` / `ADAPTIX_USERNAME` / `ADAPTIX_PASSWORD` — your Adaptix teamserver (the URL **must** include the endpoint prefix from its `profile.json`)
+- `TUONI_API_URL` / `TUONI_USERNAME` / `TUONI_PASSWORD` — your Tuoni teamserver (URL is `scheme://host:port` with **no** path prefix; default port 8443)
 - `FLOWSINT_API_KEY` — generated after step 3
 - `FLOWSINT_SKETCH_ID` — generated after step 3 (fallback/default sketch only; campaigns provision their own via WF16)
 - `FLARE_API_KEY` — from https://app.flare.io → Profile → API Keys
 - `FOFA_API_KEY` — from https://en.fofa.info → Personal Center → API. FOFA rejects the **whole query** (HTTP 200, `{"error":true,"errmsg":"[820001] …"}`, zero rows) when any single requested field is above the account's tier, so WF13 walks a ladder of progressively smaller field sets and reports which one answered in `fofa_status`. `product`, `as_organization` and `lastupdatetime` are premium fields and are never requested; the server banner stands in for `product`
-- `SHODAN_API_KEY` — optional, from https://account.shodan.io
+- `SHODAN_API_KEY` — optional, from https://account.shodan.io. Without it, WF13 uses the keyless InternetDB (services, CPEs, CVEs — no geo or vuln verification)
+- `CENSYS_API_ID` / `CENSYS_API_SECRET` — optional, free tier (250 queries/month) from https://search.censys.io → Account → API. Enriches the Shodan card in Domain Recon with additional host/service discovery
+- `BINARYEDGE_API_KEY` — optional, free tier from https://app.binaryedge.io → Account → API. Enriches the FOFA card in Domain Recon with additional port/service scanning
 - `SOCIAL_ENRICHMENT_OWNER` — `direct` (default, sidecars called by WF03) or `plugin` (Flowsint enricher flows own the writes)
 - `SOCIAL_MAIGRET_FLOW_ID` / `SOCIAL_LINKEDIN_FLOW_ID` — Flowsint enricher flow IDs (only when `SOCIAL_ENRICHMENT_OWNER=plugin`)
 - `SPOTTER_FLOW_ID` — Flowsint main enrichment flow ID launched after ingest (WF06); unique per Flowsint install
@@ -1754,7 +2078,7 @@ your browser should forward 5443 to
 `spotter.localhost`/`n8n.spotter.localhost`/`graph.spotter.localhost`/`chat.spotter.localhost`,
 never to the bare IP. See §"Brute Ratel listener webhook".
 
-If you set `TUNNEL_API_TOKEN`, the tunnel control-plane enforces token auth on Start/Stop/Status and rejects unauthenticated requests with HTTP 401.
+If you set `TUNNEL_API_TOKEN`, the tunnel control-plane enforces token auth on Start/Stop/Status and rejects unauthenticated requests with HTTP 401. Writes (start, stop, key upload) are administrator-only; reads (status) stay open to any signed-in operator. The admin gate is enforced in `ssh-tunnel-api` via the `X-Spotter-Admin` header that nginx stamps after `auth_request` — do not re-add an nginx `if()` check, which runs in the rewrite phase before `auth_request` and always sees the variable as empty.
 
 ### 4b. Create an operator account
 
@@ -1797,16 +2121,20 @@ enforce campaign ownership. Because `proxy_set_header` always overwrites, the he
 be spoofed from a browser; it is only trustworthy while n8n has no host port of its own.
 
 **Per-user campaigns.** Each operator may own up to `SPOTTER_MAX_CAMPAIGNS_PER_USER`
-campaigns (default 3). Campaigns are private to their owner, who can share them with named
-operators from the Ingest tab's `Share…` button. Shared-in campaigns are read-only and do
-**not** count against the reader's quota. Campaigns created before authentication was
-enabled have no owner: they stay visible and editable by everyone until claimed with
-`scripts/spotter_user.py adopt <campaign_id> <username>`.
+campaigns (default 3). An administrator can raise or lower that global cap from
+**Configuration → Campaigns → Max owned campaigns per user** (WF22 / `spotter_settings`);
+the change applies on the next list or create with no container recreate. The same key in
+`.env` remains the deployment pin when no panel override is set. Campaigns are private to
+their owner, who can share them with named operators from the Ingest tab's `Share…` button.
+Shared-in campaigns are read-only and do **not** count against the reader's quota. Campaigns
+created before authentication was enabled have no owner: they stay visible and editable by
+everyone until claimed with `scripts/spotter_user.py adopt <campaign_id> <username>`.
 
 Sharing covers the campaign record and its Flowsint sketch (the graph). It does **not** move
 per-operator local state — analyses, dossier annotations and tech intel live in each
 browser's `localStorage`, so a shared campaign shows the shared *graph*, not the owner's
-annotations.
+annotations. The Prompt-tab transcript is private in the same way: it is sealed in
+`auth.db` for the operator who wrote it, one campaign at a time, and is not part of the share.
 
 ### 5. Configure Flowsint credentials
 
@@ -1829,7 +2157,7 @@ annotations.
 
 ### 6. Deploy workflows
 
-Bootstrap deploys all 29 workflows. To deploy repository changes later, use
+Bootstrap deploys every file in `n8n-workflows/` (currently 36, including Site Clone and Active EyeWitness). A later git pull does not import new workflow files by itself; `sudo ./scripts/deploy_workflow.sh --all` (or the one new file) does. To deploy repository changes later, use
 `scripts/deploy_workflow.sh`; do not import the JSON files through the n8n UI,
 which can leave active workflows and publication pointers inconsistent. The table
 below is an inventory of the workflow files, not a manual import procedure:
@@ -1838,19 +2166,20 @@ below is an inventory of the workflow files, not a manual import procedure:
 |---|---|
 | `01-cobalt-strike-ingestor.json` | Polls CS Team Server every 5 min. Ships **active**, and no-ops immediately on an unset or placeholder `CS_API_URL` / `CS_API_TOKEN` — deactivate it if you would rather not see the failed poll every 5 minutes |
 | `02-sharphound-ingestor.json` | Watches drop dir for SharpHound ZIPs every 2 min. Each archive is ingested **once** — fingerprinted by name+size+mtime against a ledger in `(:SpotterMeta {key:'sharphound_ingested'})`. `touch` a file to force a re-ingest. Scheduled runs carry no campaign, so they land in `FLOWSINT_SKETCH_ID` |
-| `03-enrichment-orchestrator.json` | Gravatar / Maigret / LinkedIn / breach enrichment. Daily sweep at **03:15 UTC**, bounded by `SOCIAL_MAX_PER_RUN` (25) and incremental via the `social_enriched` flag, so repeated fires walk the backlog |
+| `03-enrichment-orchestrator.json` | Gravatar / Maigret / LinkedIn / breach enrichment. Webhook only: a request with no `sketch_id` is skipped. Bounded by `SOCIAL_MAX_PER_RUN` (25) and incremental via the `social_enriched` flag |
 | `04-attack-path-analyzer.json` | Scores AD attack paths, writes high-value marks to dossiers |
 | `05-dossier-exporter.json` | Exports operator dossiers (JSON / Markdown) |
-| `06-manual-upload-handler.json` | Upload endpoint for Open WebUI + curl. Sniffs the bytes and routes to a per-format parser (SharpHound ZIP, **PingCastle `ad_hc_*.xml`/`.json`**, nmap, Amass, Nessus, **EyeWitness ZIP**, ScoutSuite, CSV, Cobalt, JSON, plain text) |
+| `06-manual-upload-handler.json` | Upload endpoint for Open WebUI + curl. Sniffs the bytes and routes to a per-format parser (SharpHound ZIP, **PingCastle `ad_hc_*.xml`/`.json`**, nmap, Amass, Nessus, **EyeWitness ZIP**, **GoWitness ZIP**, ScoutSuite, CSV, Cobalt, JSON, plain text). The Ingest Context note is stamped on every parsed node |
 | `07-clear-graph.json` | Wipes the active Sketch (use with caution) |
 | `08-llm-query-gateway.json` | Proxies LLM graph queries (search / dossier / attack paths / Cypher / schema) |
-| `09-flare-ingestor.json` | Ingests Flare.io breach / credential data. Daily sweep at **02:30 UTC**, bounded by `FLARE_MAX_PER_RUN` (250) — one Flare search is issued per individual, so an uncapped sweep scales with AD size. Targeted runs from a dossier ignore the cap |
-| `10-security-llm-analysis.json` | Runs LLM attack-path analysis on graph entities |
+| `09-flare-ingestor.json` | Ingests Flare.io breach / credential data for the sketch on the request. A body with no `sketch_id` is skipped. Bounded by `FLARE_MAX_PER_RUN` (250) — one Flare search per individual. Targeted runs from a dossier ignore the cap |
+| `10-security-llm-analysis.json` | Builds three cited avenues (identity, exposed technology, mission) for the whole campaign or one organization, then asks the analysis LLM for the alignment and the summary |
 | `11-credential-scanner.json` | Titus credential scanner sidecar trigger |
-| `12-tech-inventory.json` | Builds technology inventory + attack narratives |
-| `13-domain-recon.json` | Runs domain-level recon aggregation + FOFA/Shodan |
+| `12-tech-inventory.json` | Builds technology inventory (OS, software, user tech profiles) and stamps `domain` on vulnerable, perimeter, and cloud rows |
+| `13-domain-recon.json` | Runs domain-level recon aggregation + FOFA/Shodan/Censys/BinaryEdge |
 | `14-tech-context-indexer.json` | Weekly CVE/MITRE context index |
 | `15-photo-verification.json` | Image verification webhook |
+| `37-social-fp.json` | `POST /webhook/social-fp` — mark or clear one enriched social account as a false positive on the open person. Writes `social_false_positives` on the Individual and, when the account is a graph node, `false_positive` on that `SocialProfile`. Ships **active**. After a pull, `sudo ./scripts/deploy_workflow.sh n8n-workflows/37-social-fp.json` |
 | `16-create-sketch.json` | Per-campaign sketch provisioning |
 | `17-list-campaigns.json` | Reads the shared campaign registry |
 | `18-save-campaigns.json` | Merge-upserts the shared campaign registry |
@@ -1858,13 +2187,18 @@ below is an inventory of the workflow files, not a manual import procedure:
 | `20-import-campaign.json` | Writes a decrypted bundle into a freshly provisioned sketch |
 | `21-brute-ratel-receiver.json` | Receives Brute Ratel listener webhooks and ingests badgers as `C2Session` nodes. A **push receiver, not a poller** — BRc4 has no REST API. Enable the webhook **per listener** in Commander; see §"Brute Ratel listener webhook" |
 | `28-adaptix-ingestor.json` | Polls the Adaptix teamserver Web API every 5 min and ingests its agent roster as `C2Session` nodes. A **poller, like WF01** — Adaptix's own webhook fires on new-agent registration ONLY and never on check-in, so push alone would leave every agent reading `stale`. Ships **active**, and no-ops immediately while `ADAPTIX_API_URL` is the `.env` placeholder; see §"Adaptix C2 teamserver poll" |
+| `31-tuoni-ingestor.json` | Polls the Tuoni teamserver REST API every 5 min and ingests its agent roster as `C2Session` nodes. A **poller, like WF01/WF28** — auth is HTTP Basic login → Bearer; base URL has **no** path prefix (port 8443). Ships **active**, and no-ops immediately while `TUONI_API_URL` is the `.env` placeholder; see §"Tuoni C2 teamserver poll" |
 | `22-settings.json` | Runtime configuration panel (admin-gated) |
-| `23-c2-agents.json` | `/webhook/agents` — the unified C2 roster behind the **Agents** tab: Cobalt Strike beacons, Brute Ratel badgers and Adaptix agents side by side, live/stale decided from `last_checkin` against `active_minutes` (default 30). It imports `c2_common.framework_display` hard rather than falling back to a local map — a fallback would relabel every badger as a beacon and look like it worked. **Framework-agnostic:** adding a C2 needs no change here, only the two `c2_common` registry entries |
+| `23-c2-agents.json` | `/webhook/agents` — the unified C2 roster behind the **Agents** tab: Cobalt Strike beacons, Brute Ratel badgers, Adaptix agents and Tuoni agents side by side, live/stale decided from `last_checkin` against `active_minutes` (default 30). It imports `c2_common.framework_display` hard rather than falling back to a local map — a fallback would relabel every badger as a beacon and look like it worked. **Framework-agnostic:** adding a C2 needs no change here, only the two `c2_common` registry entries |
 | `24-notifications.json` | `/webhook/notifications` — the header ticker's feed, and **the only alerting surface in SPOTTER**. It replaced the Slack emitters stripped from WF01/02/04/09/13/14/25. `scripts/spotter_notify.py` sweeps the graph on a rate limit (attack scores, C2 check-ins, Flare breaches, alert tags, cloud buckets), diffs against what it already reported, and persists each notification as a node labelled **both** `:SpotterMeta` and `:SpotterNotification` carrying **no** `sketch_id` — so WF07's orphan sweep inherits its existing guard and cannot delete the feed. Its sketch comes from the campaign registry, never the request body. Reading never raises: a failed sweep degrades to "no new notifications" rather than painting an error across every operator's header |
 | `25-vulnerability-context.json` | `/webhook/vuln-context` contextualizes ingested Nessus findings (exploit availability, ATT&CK, priority) and rolls them up onto the affected hosts; `/webhook/vuln-summary` reads the campaign's vulnerability picture back for the UI and the LLM tool |
-| `26-web-inventory.json` | `/webhook/web-inventory` reads every `Website` node in the campaign sketch (captured by EyeWitness ingest) back for the **Web** tab — URL, resolved host, page title, category, default-cred hits and the served screenshot URL |
-| `27-super-enrich.json` | `/webhook/super-enrich` — operator-initiated identity pivot for one selected person (the Targets tab's `Action ▾` fans out 1–5). AD seed → LinkedIn lookup → maigret username variants → socid-extractor profile mining → Flare **exact-email** search on each discovered alternate address → password-reuse and password-format correlation, written back into the dossier fields that are read everywhere and written by nobody (`personal_emails`, `personal_phones`, `personal_location`, `work_history`, `social_*`). Exact-email rather than username keyword on purpose — that is WF09's own contract, and the keyword search it removed bled hundreds of unrelated people onto one person. Cleartext credential values ride the synchronous response only, never the graph |
+| `26-web-inventory.json` | `/webhook/web-inventory` reads every `Website` node in the campaign sketch (EyeWitness or GoWitness ingest) back for the **Web** tab — URL, resolved host, page title, category, technologies, the Ingest Context note, OCR text, default-cred hits and the served screenshot URL |
+| `27-super-enrich.json` | `/webhook/super-enrich` — operator-initiated identity pivot for one selected person (the Dossier card's **Super-Enrich** runs it for the open person; the Targets tab's `Action ▾` fans out 1–5). AD seed → LinkedIn lookup → maigret username variants → socid-extractor profile mining → Flare **exact-email** search on each discovered alternate address → password-reuse and password-format correlation, written back into the dossier fields that are read everywhere and written by nobody (`personal_emails`, `personal_phones`, `personal_location`, `work_history`, `social_*`). Exact-email rather than username keyword on purpose — that is WF09's own contract, and the keyword search it removed bled hundreds of unrelated people onto one person. Cleartext credential values ride the synchronous response only, never the graph |
 | `29-analysis-correction.json` | Captures operator corrections for analysis results in the local analysis history |
+| `30-russian-corporate-intel.json` | Queries public Russian corporate registries (EGRUL, PEP, procurement, courts, bailiffs) through the campaign OPSEC envelope |
+| `35-china-recon.json` | `POST /webhook/china-recon` looks up one Chinese domain or company name on ZoomEye and FOFA, optionally a CNBiz or Tianyancha registry and Boss Zhipin jobs, and writes `Company`, `WebAsset`, and `Service` nodes. ICP numbers are properties. See [docs/WF35-China-OSINT-Recon.md](docs/WF35-China-OSINT-Recon.md). Ships **active**. After a pull, `sudo ./scripts/deploy_workflow.sh n8n-workflows/35-china-recon.json` |
+| `32-site-clone.json` | Active tab Site Clone — `POST /webhook/site-clone` starts, polls, cancels and reads recovered source from an HTTrack clone in `site-clone-api`. Ships **active**. After a git pull that adds or changes this file, run `sudo ./scripts/deploy_workflow.sh n8n-workflows/32-site-clone.json` (bootstrap is the only install step that deploys new workflows on its own) |
+| `36-eyewitness.json` | Active tab EyeWitness — `POST /webhook/eyewitness` starts, polls, and cancels a screenshot scan in `eyewitness-api`. A finished run is imported as `Website` nodes. Ships **active**. After a pull, `sudo ./scripts/deploy_workflow.sh n8n-workflows/36-eyewitness.json` |
 
 ### 6b. Register the ADRisk custom type (needed for PingCastle ingest)
 
@@ -1931,6 +2265,9 @@ It installs all eleven files from `llm/tools/` under the ids Open WebUI expects,
 `llm/system-prompt.md` to the tooled profile, and reports what it changed. Importing them by hand
 through **Admin → Tools** still works — see §"Open WebUI tools" for the full list and the id trap.
 
+For what to ask once the tools are live — an operator playbook of the queries and scenarios the
+optional trained adapter (INSTALL.md §11) handles well — see [TRAINING_QUERIES.md](TRAINING_QUERIES.md).
+
 `OWUI_ADMIN_EMAIL` / `OWUI_ADMIN_PASSWORD` are a **record of the Open WebUI account, not
 configuration that provisions it** — this command is their only consumer, and it merely signs in
 with them. No container receives either value, and Open WebUI has no env var that resets an existing
@@ -1941,9 +2278,11 @@ for the password (Settings → Account), back up `webui.db` *and its `-wal`* fir
 to match. Three separate credentials get confused here: this account; the **SPOTTER portal login**
 that nginx `auth_request` gates the dashboard with (`deployment/auth-data/auth.db`, managed by
 `scripts/spotter_user.py passwd`); and the dashboard **Prompt tab**, which has no credential of its
-own — its "API key" is an Open WebUI JWT that LLM CONFIG → Connect mints from this account and caches
-in `localStorage`. That JWT carries the user *id* and is signed with `WEBUI_SECRET_KEY`, so an email
-change leaves live sessions working; only a password change requires re-Connecting.
+own — its "API key" is an Open WebUI JWT that LLM CONFIG → Connect mints from this account.
+Signed in, that JWT and the Prompt-tab transcript are sealed in `deployment/auth-data/auth.db`
+(see INSTALL.md §6). They are not written to `localStorage`. That JWT carries the user *id*
+and is signed with `WEBUI_SECRET_KEY`, so an email change leaves live sessions working; only a
+password change requires re-Connecting.
 
 ---
 
@@ -1980,9 +2319,14 @@ this checklist:
   is why that tier is not tracked and not meant to travel to a fresh install. Do NOT copy the source
    host's copy: generate a fresh one, or the two installs share a JWT signing key and a
    vault key. `AUTH_SECRET`, `MASTER_VAULT_KEY_V1`, `NEO4J_PASSWORD`,
-   `WEBUI_SECRET_KEY`, `N8N_PASSWORD`, `N8N_ENCRYPTION_KEY`, `TUNNEL_API_TOKEN` can be
-   regenerated with `deployment/setup-secrets.sh` on a clean `.env` (a fresh Flowsint DB
-   means the old `N8N_ENCRYPTION_KEY` no longer needs to match anything).
+   `WEBUI_SECRET_KEY`, `N8N_PASSWORD`, `N8N_ENCRYPTION_KEY`, `TUNNEL_API_TOKEN`, and
+   `SPOTTER_OPERATOR_STATE_KEY` can be regenerated with `deployment/setup-secrets.sh` on a
+   clean `.env` (a fresh Flowsint DB means the old `N8N_ENCRYPTION_KEY` no longer needs to
+   match anything). Regenerating `SPOTTER_OPERATOR_STATE_KEY` makes any Open WebUI tokens
+   and Prompt transcripts already sealed in `auth.db` unreadable. On a fresh install nothing
+   has been stored, so a new value is safe. When you clone an install that already has them,
+   copy this key with `deployment/auth-data` instead of regenerating it. Login and the graph
+   keep working either way.
   Vendor credentials are also local-only; enter optional keys on the new host with
   `scripts/spotter_secret.py set <KEY>` rather than expecting Git to supply them.
 4. **Re-provision Flowsint-specific IDs** — these are UUIDs from *your* Flowsint instance
@@ -2015,7 +2359,7 @@ which one this host is on and whether a copy of the folder would be a complete b
 | Open WebUI — `webui.db` | `/app/backend/data` | `data/open-webui` | `spotter_open_webui_data` | as above |
 | Tor guard set | `/var/lib/spotter-tor` | `data/tor` | `spotter_spotter_tor_data` | as above |
 | vLLM model cache (~32 GB) | `/root/.cache/huggingface` | *(stays a volume by design)* | `spotter_vllm_model_cache` | **no** |
-| Operator accounts — `auth.db` | `/data` | `deployment/auth-data` | same — always in-folder | yes |
+| Operator accounts, sealed Open WebUI token, Prompt transcripts — `auth.db` | `/data` | `deployment/auth-data` | same — always in-folder | yes |
 | CVE / MITRE / PoC / RAG caches | `/data/spotter-cache` | `.spotter-cache` | same | yes |
 | EyeWitness screenshots | `/data/screenshots` | `screenshots` | same | yes |
 | SharpHound drop folder | `/data/sharphound-drops` | `sharphound-drops` | same | yes |
@@ -2082,7 +2426,7 @@ volumes (`scripts/spotter_compose.sh` supplies it).
 
 **Not carried by any of this:** campaign annotations, analysis history and the ingest log
 live in the operator's *browser*, in localStorage, not on the host. A perfect host
-migration still lands on a new box with no campaigns until each operator re-creates them. Because the Postgres/Neo4j data is preserved, the per-install Flowsint UUIDs from
+migration still lands on a new box with no campaigns until each operator re-creates them. The Open WebUI token and Prompt-tab transcripts *are* on the host, sealed inside `deployment/auth-data/auth.db`. They travel with that file and stay unreadable unless `SPOTTER_OPERATOR_STATE_KEY` in `secrets/machine.sops.env` travels with them. Because the Postgres/Neo4j data is preserved, the per-install Flowsint UUIDs from
 step 4 stay valid and do **not** need to be recreated. Caveat: raw volume copies require the
 target to run the same image versions (pinned in the compose files) and the same CPU
 architecture; across architectures, use `pg_dump` / `neo4j-admin database dump` for the two
@@ -2096,11 +2440,11 @@ Each SPOTTER campaign should provision its own Flowsint sketch via the **Create 
 
 WF19 and WF20 are the deliberate exceptions: they **refuse** the `FLOWSINT_SKETCH_ID` fallback and reject a request with an empty `sketch_id`. A campaign transfer that silently defaulted would export the wrong graph, or write an imported one into a live engagement.
 
-A schedule trigger carries no request body, so it has no `sketch_id` to send. Three sweeps now resolve one themselves through `fc.resolve_campaign_sketch()` — **WF04** (attack paths, fixed 2026-08-28) and **WF03**/**WF09** (social enrichment and Flare, fixed 2026-09-06) — which returns the most recently created campaign that owns a sketch, mirroring the frontend's own auto-adopt rule. `FLOWSINT_SKETCH_ID` remains only their last-resort fallback.
+A schedule trigger carries no request body, so it has no `sketch_id` to send. **WF04** (attack paths, every 6 hours) still resolves one through `fc.resolve_campaign_sketch()`, which returns the most recently created campaign that owns a sketch, and falls back to `FLOWSINT_SKETCH_ID`. **WF03** and **WF09** no longer have a schedule. A social or Flare request with no `sketch_id` is skipped, so an empty POST cannot enrich the newest campaign.
 
 **WF02's drop-dir watch still cannot be campaign-scoped** and writes to `FLOWSINT_SKETCH_ID`. Keep it pointed at a throwaway sketch — if it points at a real engagement, an unattended sweep writes straight into it. To get a drop-dir capture into an actual campaign, ingest it through the Ingest tab instead, which stamps the active campaign's `sketch_id` on the request.
 
-> Resolution picks the **newest** campaign, not an "active" one — there is deliberately no server-side notion of active, because operators may each be viewing a different campaign. Creating a new campaign therefore silently redirects every scheduled sweep to it. That is usually what you want, and it is worth knowing before you wonder why last month's engagement stopped being enriched.
+> Resolution picks the **newest** campaign, not an "active" one — there is deliberately no server-side notion of active, because operators may each be viewing a different campaign. Creating a new campaign therefore redirects WF04's scheduled attack-path sweep, and the C2 pollers that resolve a sketch the same way. Social enrichment and per-person Flare ingest do not: they run only for the sketch the request names.
 
 ### Exporting and importing a campaign
 
@@ -2112,7 +2456,7 @@ A schedule trigger carries no request body, so it has no `sketch_id` to send. Th
 - **Bundles are portable across installs.** The bundle carries the definitions of the custom node types its graph uses (GPO, Subdomain, SocialProfile, …), and import recreates any the target install is missing. This matters: Flowsint's graph serializer raises on an unresolvable `nodeType` with no per-node guard, so one missing type makes `GET /graph` return HTTP 500 for the *whole* sketch. If a type cannot be resolved, the import aborts before creating anything.
 - A failed import offers to roll back the partially created sketch. Decline, and the campaign is flagged **⚠ partial import** in the list rather than passing as complete.
 
-Not carried in a bundle: another operator's browser-local annotations (they live in *their* browser), the regenerable `s.targets_cache`, and chat transcripts (in-memory only — use the Prompt tab's own `Export ▾`). Integral floats outside the `x`/`y` layout coordinates come back as Neo4j integers; Flowsint's models coerce, so this is cosmetic.
+Not carried in a bundle: another operator's browser-local annotations (they live in *their* browser), the regenerable `s.targets_cache`, and Prompt-tab transcripts. A transcript is sealed in `auth.db` for the operator who wrote it, one campaign at a time, and is not part of the share or the `.spotter` file. Use the Prompt tab's own `Export ▾` for a portable copy. Integral floats outside the `x`/`y` layout coordinates come back as Neo4j integers; Flowsint's models coerce, so this is cosmetic.
 
 ---
 
@@ -2163,7 +2507,11 @@ curl -sk -X POST https://spotter.localhost:5443/webhook/upload \
 # Large EyeWitness sweep (over the 1 GB in-runner cap): ingest on the host.
 # A ZIP between 32 MB and 1 GB can be uploaded in the browser; it is chunked to disk.
 python3 scripts/ingest_eyewitness.py --input ./ew-out --campaign YOUR_CAMPAIGN --dry-run
-python3 scripts/ingest_eyewitness.py --input ./ew-out --campaign YOUR_CAMPAIGN
+python3 scripts/ingest_eyewitness.py --input ./ew-out --campaign YOUR_CAMPAIGN --context "what this sweep is"
+
+# GoWitness (zip the directory that contains gowitness.sqlite3 and screenshots/)
+python3 scripts/ingest_gowitness.py --input ./gw-out --campaign YOUR_CAMPAIGN --dry-run
+python3 scripts/ingest_gowitness.py --input ./gw-out --campaign YOUR_CAMPAIGN --context "what this sweep is"
 
 # Read the web-endpoint inventory back (backs the Web tab)
 curl -sk -X POST https://spotter.localhost:5443/webhook/web-inventory \
@@ -2215,6 +2563,8 @@ python3 scripts/check_workflow_regressions.py
 python3 scripts/smoke_pingcastle.py        # PingCastle XML/JSON -> graph
 python3 scripts/smoke_nessus.py            # Nessus CSV and .nessus XML produce the identical graph
 python3 scripts/smoke_eyewitness.py        # EyeWitness zip, both Requests.csv header variants
+python3 scripts/smoke_eyewitness_scan.py   # Active-tab EyeWitness options, proxy, and the kill switch
+python3 scripts/smoke_operator_state.py    # sealed Open WebUI token and Prompt transcript
 python3 scripts/smoke_scoutsuite.py        # ScoutSuite artifact directory / zip
 python3 scripts/smoke_upload_router.py     # detection + dispatch, incl. subfinder/httpx JSON-lines
                                            # and the zip_unknown -> loud error path
@@ -2227,10 +2577,16 @@ python3 scripts/smoke_workflow13.py        # domain recon: THC, source quotas, p
 python3 scripts/smoke_workflow23.py        # C2 roster (beacons + badgers + agents)
 python3 scripts/smoke_adaptix.py           # Adaptix normalizer (offline fixtures)
 python3 scripts/smoke_workflow28.py        # Adaptix ingest node code (offline fixtures)
+python3 scripts/smoke_tuoni.py             # Tuoni normalizer (offline fixtures)
+python3 scripts/smoke_workflow31.py        # Tuoni ingest node code (offline fixtures)
 python3 scripts/smoke_notify_agents.py     # WF24's C2 liveness source (offline fixtures)
 python3 scripts/smoke_super_enrich.py      # WF27 identity pivot
+python3 scripts/smoke_wf10_scope.py        # WF10 keeps one organization, or the whole campaign
+python3 scripts/smoke_wf10_redact.py       # WF10 email-label redaction
 
 # Libraries and sidecars
+python3 scripts/smoke_spotter_proxy.py     # remote DNS coercion and the kill-switch egress guard
+python3 scripts/smoke_site_clone.py        # Site Clone options, DNS, and the kill switch
 python3 scripts/smoke_tech_context.py      # CVE/MITRE/RAG engine
 python3 scripts/smoke_poc_client.py        # PoC-in-GitHub client
 python3 scripts/smoke_spotter_cache.py     # cache permission repair (the gid-1000 trap)
@@ -2249,10 +2605,15 @@ node scripts/smoke_frontend_notifications.js   # header ticker
 node scripts/smoke_frontend_context_budget.js  # Prompt-tab turn budgeting
 node scripts/smoke_frontend_domain_creds.js    # Credential & Breach Exposure: attribution, mask/reveal, expansion
 node scripts/smoke_frontend_super_enrich.js    # Super-Enrich result rendering
+node scripts/smoke_frontend_social_fp.js       # Dossier social-account false positive
+python3 scripts/smoke_social_fp.py             # WF37 social-account false positive
 node scripts/smoke_frontend_infra_opsec.js     # Infrastructure tab, every sidecar call stubbed
+node scripts/smoke_frontend_active.js          # Active tab Site Clone and EyeWitness
 node scripts/smoke_frontend_oos.js             # out-of-scope marks
 node scripts/smoke_frontend_tunnel_token.js    # tunnel control-plane token handling
 node scripts/smoke_frontend_recon_cache.js     # recon cache under a full localStorage: degrade, disclose, reclaim
+node scripts/smoke_frontend_analysis_scope.js  # Domain Recon and Security Analysis organization scope
+node scripts/smoke_frontend_techintel_targets.js # Tech Intel target chips
 ```
 
 ### Test scope
@@ -2303,6 +2664,7 @@ SPOTTER/
 │   ├── brc4_normalizer.py                 # BRc4 webhook payload normaliser (badger -> C2Session)
 │   ├── c2_common.py                       # Canonical C2 session schema + framework registry, shared by every C2
 │   ├── adaptix_normalizer.py              # Adaptix /agent/list -> canonical C2Session (workflow 28)
+│   ├── tuoni_normalizer.py                # Tuoni /api/v2/agents -> canonical C2Session (workflow 31)
 │   ├── flare_client.py                    # Flare.io breach API client (JWT rotation)
 │   ├── setup_openwebui.py                 # Open WebUI bootstrap helper
 │   ├── upload_router.py                   # Multi-format detector + dispatcher
@@ -2325,19 +2687,20 @@ SPOTTER/
 ├── n8n-workflows/
 │   ├── 01-cobalt-strike-ingestor.json     # OBSERVE: poll CS beacons (5 min)
 │   ├── 02-sharphound-ingestor.json        # OBSERVE: watch drop dir for SharpHound ZIPs
-│   ├── 03-enrichment-orchestrator.json    # ORIENT: Gravatar, Maigret, LinkedIn, breach lookup
+│   ├── 03-enrichment-orchestrator.json    # ORIENT: Gravatar, Maigret, LinkedIn; sketch required, no schedule
 │   ├── 04-attack-path-analyzer.json       # DECIDE: score paths, mark high-value on dossiers
 │   ├── 05-dossier-exporter.json           # ACT: export Individual dossiers
 │   ├── 06-manual-upload-handler.json      # Upload webhook (multipart / JSON / base64)
 │   ├── 07-clear-graph.json                # Wipe active Sketch (admin / re-run)
 │   ├── 08-llm-query-gateway.json          # LLM proxy for Open WebUI tool calls
-│   ├── 09-flare-ingestor.json             # Flare.io breach + credential ingest
-│   ├── 10-security-llm-analysis.json      # LLM attack-path analysis
+│   ├── 09-flare-ingestor.json             # Flare.io breach + credential ingest; sketch required, no schedule
+│   ├── 10-security-llm-analysis.json      # Three cited avenues, then LLM alignment and summary
 │   ├── 11-credential-scanner.json         # Titus sidecar credential scan trigger
-│   ├── 12-tech-inventory.json             # Technology inventory + attack narratives
-│   ├── 13-domain-recon.json               # Domain recon + FOFA/Shodan + open cloud buckets
+│   ├── 12-tech-inventory.json             # Technology inventory; stamps domain for the Tech Intel switcher
+│   ├── 13-domain-recon.json               # Domain recon + FOFA/Shodan/Censys/BinaryEdge + open cloud buckets
 │   ├── 14-tech-context-indexer.json       # Weekly CVE/MITRE context index
 │   ├── 15-photo-verification.json         # Image verification webhook
+│   ├── 37-social-fp.json                  # Mark one enriched social account as a false positive
 │   ├── 16-create-sketch.json              # Per-campaign sketch provisioning
 │   ├── 17-list-campaigns.json             # Read the shared campaign registry
 │   ├── 18-save-campaigns.json             # Merge-upsert the shared campaign registry
@@ -2351,7 +2714,14 @@ SPOTTER/
 │   ├── 26-web-inventory.json              # Website nodes + screenshots for the Web tab
 │   ├── 27-super-enrich.json               # Identity pivot: corporate identity -> real-world persona
 │   ├── 28-adaptix-ingestor.json           # OBSERVE: poll the Adaptix teamserver Web API (poll, not push)
-│   └── 29-analysis-correction.json        # Capture operator corrections for analysis history
+│   ├── 29-analysis-correction.json        # Capture operator corrections for analysis history
+│   ├── 30-russian-corporate-intel.json    # Russian corporate registry lookup
+│   ├── 31-tuoni-ingestor.json             # OBSERVE: poll the Tuoni teamserver REST API (poll, not push)
+│   ├── 32-site-clone.json                 # Active tab Site Clone (HTTrack) and its file browser
+│   ├── 33-linkedin-override.json          # Operator corrections for a LinkedIn profile
+│   ├── 34-ui-results.json                 # UI result cache
+│   ├── 35-china-recon.json                # China OSINT recon (ZoomEye, FOFA, registries)
+│   └── 36-eyewitness.json                 # Active tab EyeWitness screenshot scan
 │
 ├── flowsint-custom/
 │   ├── types/                             # Custom Flowsint node types (Pydantic)
@@ -2385,7 +2755,7 @@ SPOTTER/
 │       ├── ad_kerberos_tool.py            # Kerberoastable / AS-REP / delegation
 │       ├── ad_adcs_tool.py                # ADCS templates and coercion
 │       ├── graph_query_tool.py            # Natural language → Cypher → Neo4j
-│       ├── technology_tool.py             # OS inventory, user tech stacks, narratives
+│       ├── technology_tool.py             # OS inventory, user tech stacks, high-value tech users
 │       ├── tech_context_tool.py           # CVE + MITRE contextualization
 │       └── vulnerability_tool.py          # Nessus findings ranked, with exploit availability
 │
@@ -2394,6 +2764,14 @@ SPOTTER/
 │   └── nginx.conf                         # nginx configuration
 │
 ├── auth-api/                              # SPOTTER portal authentication sidecar
+│   ├── app.py
+│   └── Dockerfile
+│
+├── eyewitness-api/                        # Active-tab EyeWitness scanner (no host port)
+│   ├── app.py
+│   └── Dockerfile
+│
+├── site-clone-api/                        # Active-tab Site Clone and its file browser
 │   ├── app.py
 │   └── Dockerfile
 │
@@ -2426,22 +2804,28 @@ The SPOTTER frontend at https://spotter.localhost:5443 is organized into operato
 
 | Tab | Purpose |
 |---|---|
-| **Objectives** | Campaign goals, scope, and RoE reminders |
-| **Infrastructure** | Egress identity, proxy profile (HTTP / SOCKS5 / **TOR**), managed SSH tunn. Files over 32 MB are chunked to disk; see the limits belowel, and OPSEC User-Agent |
-| **Ingest** | Drag-and-drop upload for SharpHound, PingCastle, nmap, CSV, images, and plain text |
+| **Objectives** | Campaign goals, scope, and RoE reminders, plus the primary target and any **Additional Target Organizations** (name, domains, emails, URLs, technologies, notes). **ENRICH DOMAIN** on the company email and on each additional org card runs Domain Recon (WF13) for that organization's domains; **Send URLs to Active** queues a Site Clone |
+| **Infrastructure** | Egress identity, proxy profile (HTTP / SOCKS5 / **TOR**), managed SSH tunnel, OPSEC presets for User-Agent and DNS resolvers (Western plus RU/CN options), and a kill switch that refuses external calls unless the saved proxy is up |
+| **Ingest** | Drag-and-drop upload for SharpHound, PingCastle, nmap, CSV, EyeWitness and GoWitness screenshot runs, and plain text. The Context field is stored on the parsed nodes and shown on the Web and Prompt tabs |
 | **Dossier** | Search and export Individual dossiers |
-| **Targets** | Prioritized targets across **all** recon, in two views — **People** (individuals, ranked on a blended AD + OSINT score) and **Assets** (AD computers, scanned IPs, subdomains, websites, cloud storage, and services, each tagged with a Type); roster and bulk dossier export |
+| **Targets** | Prioritized targets across **all** recon, in two views — **People** (individuals, ranked on a blended AD + OSINT score) and **Assets** (AD computers, scanned IPs, subdomains, websites, cloud storage, and services, each tagged with a Type); roster and bulk dossier export. Websites, domains and subdomains can be sent to **Active → Site Clone**. |
+| **Active** | Activities that contact the target directly. **Site Clone** downloads a site with HTTrack (depth, timeouts, size caps, robots, asset toggles, OPSEC User-Agent/proxy/DNS — fail-closed so lookups do not use Docker DNS), optionally deobfuscates JavaScript with webcrack (and cloned sourcemaps), and mines the offline tree for emails, people, forms, JS endpoints, secret-shaped strings, comments, sourcemaps, EXIF, and text OCR'd from cloned images (and image-based PDFs). Findings are written to the campaign sketch (WF32) and the offline tree is indexed for the Prompt tab's *Ask the Company Website* tool. Live Domain Recon crawling stays removed. |
 | **Prompt** | Chat with the campaign's full intelligence picture; export the transcript |
-| **Live Analysis** | Three sections: **Domain Recon** (WF13 — DNS/WHOIS/CT, subdomains, Shodan, FOFA, Flare, social, cloud buckets), **Credential & Breach Exposure** (every Flare surface, joined), and **Security Analysis** (WF10 attack-path narratives, filed by triage status) |
-| **Agents** | Live C2 sessions from every framework in one roster — Cobalt Strike **beacons**, Brute Ratel **badgers** and Adaptix **agents**, filterable, sortable, with per-agent host, user, listener and process detail. Backed by WF23; live-vs-stale derives from `last_checkin` |
-| **Web** | Every `Website` node EyeWitness captured, with its screenshot — filterable *All / Screenshots / High-value / Default creds*. Backed by WF26 |
-| **Tech Intel** | OS inventory, technology stacks, CVE context, and risk tiers |
+| **Live Analysis** | Three sections: **Domain Recon** (WF13 — DNS/WHOIS/CT, subdomains, Shodan + Censys, FOFA + BinaryEdge, Flare, social, cloud buckets; one cached record per domain, with a switcher when a campaign has more than one domain; the menu enriches the focused domain, its organization, or every configured domain), **Credential & Breach Exposure** (every Flare surface, joined), and **Security Analysis** (WF10: three cited avenues — identity, exposed technology, and the mission — for the whole campaign or one organization; a slot with nothing to cite is a gap) |
+| **Agents** | Live C2 sessions from every framework in one roster — Cobalt Strike **beacons**, Brute Ratel **badgers**, Adaptix **agents** and Tuoni **agents**, filterable, sortable, with per-agent host, user, listener and process detail. Backed by WF23; live-vs-stale derives from `last_checkin` |
+| **Web** | Every `Website` node from an EyeWitness or GoWitness ingest, with its screenshot, the Ingest Context note, and OCR text — filterable *All / Screenshots / High-value / Default creds*. Backed by WF26 |
+| **Tech Intel** | OS inventory, technology stacks, CVE context, and risk tiers. With more than one organization, chips under the header show All or one target; endpoint rows with no internet domain stay on the primary |
 
 ### Ingest tab — upload limits
 
 A file of 32 MB or less is still one JSON POST to `/webhook/upload`. A larger file is
 chunked, 16 MB at a time, to `ingest-staging/`, and the webhook carries a staged id
-rather than the bytes. `ingest-staging/` is engagement data, it is gitignored, and it
+rather than the bytes. WF06's Detect Format node imports `ingest_staging`, so that
+module has to be listed in `N8N_RUNNERS_EXTERNAL_ALLOW`
+(`deployment/n8n-task-runners.json` and the runners service in
+`deployment/docker-compose.n8n.yml`). A missing entry is a security violation before
+the node runs, and the upload webhook then returns an empty HTTP 200.
+`ingest-staging/` is engagement data, it is gitignored, and it
 is **not** the SharpHound drop folder (`sharphound-drops/`, watched by workflow 02).
 
 | Limit | Env | Default | What the operator sees |
@@ -2518,7 +2902,9 @@ keeps PascalCase); a label that does not exist yields zero rows without error, s
 safe on a sketch that never ingested that source. `HOST`/`IP` rows open the device-dossier modal;
 other asset types open a lightweight inline-props modal (`openAssetDetail`, no extra fetch). The
 response carries `asset_list` / `asset_total` for the tab, plus a `device_list` host subset the
-chat's `list_targets` tool maps over. Pinned by `scripts/smoke_frontend_assets.js`.
+chat's `list_targets` tool maps over. The section head, People/Assets switch, search box, and
+Action menu stay pinned while the roster scrolls, so a long list can be acted on without
+returning to the top. Pinned by `scripts/smoke_frontend_assets.js`.
 
 Each address is **paired inline with its name** in the Name cell (no extra column): an `IP` row
 shows the FQDN it resolves to (`· host.corp.local`), a `HOST` row shows its captured `ip`
@@ -2575,18 +2961,22 @@ at all.
 One tab, three sections that share a panel and not much else. None of them is a tab of its
 own, which is where cross-references that go looking for a "Domain Recon tab" come from.
 
-**Domain Recon** drives workflow 13 against the campaign's company-email domain — the one set
-in **Objectives → Company Email Address**. With no domain configured the panel says so and the
+**Domain Recon** drives workflow 13 against one domain at a time. The chips under the header
+pick which domain is on screen; with no focus, that is the company-email domain from
+**Objectives → Company Email Address**. With no domain configured the panel says so and the
 run button does nothing, deliberately: WF13 with an empty domain returns clean zeros, which
-reads as "the target has no external surface". `DOMAIN RECON ▾` picks which sources run:
+reads as "the target has no external surface". `DOMAIN RECON ▾` picks which sources run for
+the focused domain, or starts a run for one organization or every configured domain:
 
 | Choice | What it runs |
 |---|---|
-| *Enrich All* | Everything below in one pass, plus DNS / WHOIS / CT-certificate / subdomain enumeration and the ip.thc.org passive-DNS, rDNS and CNAME lookups |
-| *Enrich Shodan.io* | Shodan InternetDB (keyless) or the full API with `SHODAN_API_KEY` — services, **CPEs** and scanner-reported CVEs. This is the strongest CVE match basis WF14 can get; everything else falls back to NVD phrase matching |
-| *Enrich FOFA.io* | FOFA asset search (`FOFA_API_KEY`) — external hosts, ports, server banners, protocols and geo, plus subdomains. The card always renders: when it is empty it says whether FOFA errored, ran clean, or was never run |
+| *Enrich All* | Everything below in one pass, plus DNS / WHOIS / CT-certificate / subdomain enumeration and the ip.thc.org passive-DNS, rDNS and CNAME lookups, for the focused domain |
+| *Enrich this organization* | Every source, for each domain on the organization that owns the focused domain. One domain is a single run. A focused domain that is not on an organization card runs as that one domain |
+| *Enrich every domain* | Every source, for each configured domain, one domain at a time. The first 12 start; the rest are named in a toast and left for their domain chip |
+| *Enrich Shodan.io* | Shodan InternetDB (keyless) or the full API with `SHODAN_API_KEY` — services, **CPEs** and scanner-reported CVEs. `CENSYS_API_ID` / `CENSYS_API_SECRET` (optional, free tier) enrich the same card with additional host/service discovery from Censys API v2. This is the strongest CVE match basis WF14 can get; everything else falls back to NVD phrase matching |
+| *Enrich FOFA.io* | FOFA asset search (`FOFA_API_KEY`) — external hosts, ports, server banners, protocols and geo, plus subdomains. `BINARYEDGE_API_KEY` (optional, free tier) enriches the same card with additional port/service data from BinaryEdge API v2. Without a FOFA key, WF13 HTTP-probes discovered subdomains as a fallback. The card always renders: when it is empty it says whether FOFA errored, ran clean, or was never run |
 | *Enrich Flare.io* | The domain-wide breach/credential sweep — renders in **Credential & Breach Exposure** below, not here |
-| *Enrich Social* | LinkedIn **company** lookup guessed from the domain: page URL, industry, employee count. Not per-person social — that is WF03 from a dossier, or Super-Enrich from Targets |
+| *Enrich Social* | LinkedIn **company** lookup guessed from the domain: page URL, industry, employee count. Not per-person social — that is WF03 from a dossier, or Super-Enrich from a dossier or from Targets |
 | *Enrich Cloud Buckets* | Public S3 / Azure Blob / GCS discovery — see §"Open Cloud Storage Discovery" |
 
 On both attack-surface cards every value is a drilldown handle: click a port, protocol, country, CVE,
@@ -2682,7 +3072,7 @@ one; there is no way to spot it by eye. A missing flag behaves as "not confirmed
 confirmed, so an analysis recorded before WF10 shipped the marker folds nothing.
 
 Where an address sits in someone's `personal_emails` but that person has not been
-super-enriched, the offsite row says so and names **Super-Enrich** (Targets → `Action ▾`) as
+super-enriched, the offsite row says so and names **Super-Enrich** (the open dossier, or Targets → `Action ▾`) as
 the way to resolve it — running it folds those records up into the person.
 
 The offsite row is pinned last whatever the sort, because it is a residue rather than a peer of
@@ -2701,12 +3091,9 @@ same note covers a locally compacted cache, because to the operator both are the
 a specific exposed admin is simply absent, with nothing on screen to explain why.
 
 The section is bound to the newest recon record and one analysis run, and it **names both in
-its header**. It is deliberately independent of the status filter below it — exposure is graph
-truth, the filter is finding triage — so filtering to *Closed* can empty the analysis list while
-this section stays populated. Without the header line that reads as a bug. When more than one
-analysis exists a picker appears; each analysis card keeps its own exposure **counts** and a
-link here, because those counts are a per-run finding someone reading a three-week-old archived
-card still needs.
+its header**. When more than one analysis exists a picker appears; each analysis card keeps its
+own exposure **counts** and a link here, because those counts are a per-run finding someone
+reading an older card still needs.
 
 **Cleartext.** Expanded rows show credential values, so — unlike the first version of this
 section — the identity table *can* carry them. What the merge did not add is a new **source**,
@@ -2716,10 +3103,24 @@ a new **persistence** path, or a new **export** path. Records are masked and bou
 export only, and never writes it back to `s.domainRecon`. WF10 ships no credential values at
 all, so nothing cleartext ever reaches `s.analyses`.
 
-**Security Analysis** runs workflow 10 — the analysis LLM over the campaign's whole intelligence
-picture, steered by the **Objectives** mission statement. The panel warns when there isn't one,
-because WF10 with no mission ranks generically and the output still looks like a finished
-analysis.
+**Security Analysis** runs workflow 10 over the campaign sketch, steered by the **Objectives**
+mission statement. The panel warns when there isn't one, because a run with no mission still
+looks finished. When the campaign has more than one organization, the control beside
+`Run Analysis` offers **All organizations** or one organization. All organizations sends no
+`focus_domains`. One organization keeps people and computers that belong to that
+organization's domains, leaves computers with no internet domain on the primary
+organization, and drops external assets that name no domain. An organization with no domain
+does not start a run.
+
+The card's three avenues are built from the sketch before the model is called: an identity
+avenue, an exposed-technology avenue, and a mission avenue. Each one cites a stored person,
+host, technology, or vulnerability, and says whether that fact is confirmed, potential, or
+missing. A slot with nothing to cite is a **gap** and names the next action as review, enrich,
+or validate. The model writes only the objective alignment and the summary. A `scenarios`
+array in its reply is ignored, so a catalogue essay cannot replace the citations. The card
+prints the avenue, the chain, the next action, the mission line, and the sketch id. A gap has
+no difficulty tag. A label that is itself an email address is removed. The local part of an
+address inside a longer sentence is kept.
 
 `Run Analysis` ships the Targets tab's operator marks with the request — `compromised`,
 `of_interest` and `out_of_scope`, people and devices in separate namespaces — because those marks
@@ -2727,15 +3128,12 @@ live only in this browser's `localStorage` and WF10 cannot weigh what it is not 
 Out-of-scope entities are **dropped** from scoring, scenarios and the breach/credential rollups,
 not merely deprioritised.
 
-Each run is filed as one record in `s.analyses[]`, and the filter row is that record's status:
-**All / Under Review / Complete / Archived / Closed**. Status is an operator triage marker, not
-something WF10 sets — a run lands as *Under Review* and stays there until someone moves it.
-Records carry their own target, breach, credential and attack-surface lists, so a long campaign
-can reach the browser's storage quota; `saveAnalyses()` sheds the oldest records until the write
-fits and says what it dropped, rather than letting a `setItem` throw discard a run that just cost
-minutes of LLM time. When the model returns malformed JSON the tab recovers what it can from
-`raw_response`, files the record as *Under Review*, and says so — a partial recovery is never
-presented as a clean run.
+Each run is filed as one record in `s.analyses[]` and listed with the other runs for that
+campaign. Records carry their own target, breach, credential and attack-surface lists, so a long
+campaign can reach the browser's storage quota; `saveAnalyses()` sheds the oldest records until
+the write fits and says what it dropped, rather than letting a `setItem` throw discard a run that
+just cost minutes of LLM time. When the model returns malformed JSON the tab recovers what it can
+from `raw_response` and says so — a partial recovery is never presented as a clean run.
 
 Analyses are per browser, like dossier annotations: a shared campaign shows the shared *graph*,
 not the owner's analyses. They do travel inside a campaign export bundle.
@@ -2875,6 +3273,17 @@ network and nobody asked for it yet.
 > error per URL (`errors[]`) rather than a blank bar — a proxy that is down must never look like a clean
 > direct answer.
 
+**Kill switch.** The control under the egress strip is a host setting stored for this browser, across
+campaigns, and it takes effect when toggled. While it is on, the dashboard will not start domain recon,
+social or super enrichment, tech enrichment, Flare ingest, Russian corporate intel, a site clone, or an
+egress check unless the saved proxy is up. Established means managed Tor is bootstrapped, the managed
+SSH tunnel is running, or an external proxy endpoint is filled in. `127.0.0.1` and `localhost` do not
+count. The workflows then refuse an external request that would leave without that proxy, including a
+Bypass Proxy direct hop. Maigret and LinkedIn answer HTTP 409 when the flag is set and
+no proxy URL was sent. Site Clone also requires Respect OPSEC, so a proxied clone with that toggle off
+is refused. The egress check reports an error when the proxy is not accepting connections, and it does
+not call an IP service. Internal calls (the graph, n8n, and the sidecars) still run.
+
 None of these JSON shapes is a published contract, so the sidecar tries `EGRESS_IP_URLS` in order and
 accepts JSON, bare text, or an HTML page, taking the first **public** address (RFC1918 answers are
 rejected). Order is what keeps the country populated: the first three defaults
@@ -2907,10 +3316,22 @@ Start returns as soon as the SOCKS port answers, *not* at 100% bootstrap (a list
 accepts connections and then hangs), so the UI polls `/tunnel/tor/status` and reports the bootstrap
 percentage until circuits exist.
 
-**OPSEC User-Agent.** A pinned list of known User-Agents, or your own string. `Workflow default` sends no
-override at all. It ships independently of the proxy toggle — you can standardise the UA without proxying
-anything — and an empty custom value is refused rather than sending a blank header, which is louder than
-any preset.
+**New TOR Circuit.** `SIGNAL NEWNYM` on the running client: subsequent SOCKS connections get a new
+exit, existing streams keep the circuit they were built on. The egress strip is rechecked automatically
+so the operator can confirm the IP a sweep will present. Tor rate-limits this to once every 10 seconds;
+the button cools down to match. The control channel is a unix socket inside the sidecar (not a TCP
+`ControlPort` on the compose network). A Tor process started before that socket existed is SIGHUP'd
+on the first rotation so it opens one; if that still fails, Stop + Start Tor and retry.
+
+**OPSEC User-Agent.** A pinned list of known User-Agents, or your own string. Presets include common
+Western browsers plus regional options (Yandex Browser for RU; 360 / QQBrowser / Sogou / UC for CN).
+`Workflow default` sends no override at all. It ships independently of the proxy toggle — you can
+standardise the UA without proxying anything — and an empty custom value is refused rather than sending
+a blank header, which is louder than any preset.
+
+**OPSEC DNS resolvers.** Same shape: host default, Cloudflare/Google, plus Yandex DNS (RU) and
+AliDNS / DNSPod (CN), each with a DoH variant where published. Custom accepts IPs or `https://…/dns-query`
+URLs. When the proxy is socks5h/Tor, resolution already happens at the proxy and these overrides do not apply.
 
 > **What consumes these.** The egress check uses the proxy and User-Agent end to end. The webhook envelope
 > (`withInfraPayload`) now carries `proxy` — including `proxy.tor` — and `opsec.user_agent` to every
@@ -2949,19 +3370,29 @@ stays a deliberate, one-target-at-a-time decision. Targets that fail to fetch ar
 
 ### Prompt tab — what the chat can read
 
+The conversation is saved with the signed-in operator, one transcript per campaign, and restored
+on the next sign-in in any browser. It is sealed in `auth.db` under `SPOTTER_OPERATOR_STATE_KEY`
+and is not written to `localStorage`. **Clear** deletes that campaign's server copy. Switching
+campaigns saves the one you leave and loads the one you enter. If the wrapping key is unset,
+nothing is stored: the Open WebUI token stays in this tab (`sessionStorage`) and the transcript
+stays in page memory. Open WebUI's own chat tables stay empty; this tab keeps its own copy.
+
 The chat runs a tool-calling loop against **both** halves of the campaign data. Graph tools are proxied
 through workflow 08; the intelligence collected by workflows 05/10/12/13 is cached per campaign in the
 browser, so those tools execute client-side against the same stores the other tabs render.
 
 | Tool | Reads | Served by |
 |---|---|---|
-| `search_entities`, `get_dossier`, `get_attack_paths`, `run_cypher`, `get_graph_schema` | Neo4j graph — AD objects, beacons, and the OSINT nodes imported by WF13 (`DomainBreach`, `Subdomain`, `WebAsset`, `SocialProfile`, …) | WF08 gateway |
-| `get_osint_recon` | Domain recon: DNS, WHOIS, subdomains, CT certs, Shodan, FOFA, Flare breaches, LinkedIn, external assets | WF13 cache |
-| `get_tech_intel` | OS inventory + EOL risk, technology catalog, per-user tech profiles, CVEs, attack narratives | WF12 cache |
+| `search_entities`, `get_dossier`, `get_attack_paths`, `run_cypher`, `get_graph_schema`, plus the seven AD finders (`find_kerberoastable`, `find_asrep_roastable`, `find_delegation_paths`, `find_adcs_esc`, `find_coercion_relay_targets`, `get_shortest_path_to_tier0`, `find_gpo_abuse`) | Neo4j graph — AD objects, beacons, Kerberos/delegation/ADCS/GPO attack surface, and the OSINT nodes imported by WF13 (`DomainBreach`, `Subdomain`, `WebAsset`, `SocialProfile`, …) | WF08 gateway |
+| `get_osint_recon` | Domain recon: DNS, WHOIS, subdomains, CT certs, Shodan (+ Censys), FOFA (+ BinaryEdge), Flare breaches, LinkedIn, external assets | WF13 cache |
+| `get_tech_intel` | OS inventory + EOL risk, technology catalog, per-user tech profiles, CVEs | WF12 cache |
 | `get_vulnerabilities` | Nessus scan findings: severity picture, findings ranked by priority, public exploit availability, per-host risk | WF25 cache |
-| `get_analysis` | Scored human/device targets, attack scenarios, breach + credential intel, attack surface | WF10 records |
+| `get_analysis` | Scored human/device targets, the three cited avenues (or a gap), breach + credential intel, attack surface | WF10 records |
 | `list_targets` | Individual and computer dossiers plus operator annotations (compromised / of-interest / hidden) | WF05 cache |
-| `search_intel` | Keyword sweep across every local store at once | all caches |
+| `get_web_inventory` | EyeWitness and GoWitness websites: URL, title, technologies, the Ingest Context note, OCR text. A finished Active-tab EyeWitness scan lands in the same store | WF26 |
+| `get_site_clone` | Site Clone findings, including HTML and JS comments, phones, forms, links, secrets, endpoints, and OCR. `category=comments` lists the comments. Reads the stored job, not only the 400-row Active card | WF32 `action=findings` |
+| `ask_company_website` | Indexed text of the clone (page prose, recovered JavaScript, OCR), each passage citing its URL | WF32 `action=corpus` |
+| `search_intel` | Keyword sweep across every local store at once. A clone hit names `get_site_clone` for the full category | all caches |
 | `get_campaign_context` | Campaign, objectives/mission/ROE, ingest log, live data inventory | local |
 
 A live inventory of these stores is injected into the system prompt on every turn (and shown as pills
@@ -2989,8 +3420,8 @@ database, so it must be redeployed with `scripts/setup_openwebui.py` (or pasted 
 #### The turn is budgeted against the model's context window
 
 The loop appends every tool result to the message array and removes nothing, so a long investigation
-grows the request round by round. Fixed overhead is already ~5.6k tokens (the system prompt with its
-live inventory block, plus the twelve tool schemas), and `MAX_TOOL_ROUNDS = 12` allows twelve more
+grows the request round by round. Fixed overhead is already ~6.5k tokens (the system prompt with its
+live inventory block, plus the twenty tool schemas), and `MAX_TOOL_ROUNDS = 12` allows twelve more
 results of up to `TOOL_RESULT_MAX_CHARS` each — about **78k tokens** if nothing intervenes. The
 backend on this host does not serve that:
 
@@ -3012,7 +3443,7 @@ and reports `max_model_len: null` — see §"Open WebUI tools"), and pointing th
 
 Order of sacrifice, in `_fitMessages()`: oldest tool results first (the newest two are what the model is
 reasoning about), then earlier conversation turns, then the remaining results, then the system prompt —
-which has a floor and is only ever cut once per turn. **Tool results are replaced in place, never spliced
+cut only as deep as the window forces, and only once per turn. **Tool results are replaced in place, never spliced
 out**: every `role: 'tool'` message has to keep answering the `tool_call_id` of the assistant message
 that requested it, and dropping one to save tokens makes the backend reject the *entire* request. An
 elided result leaves a stub naming its tool and how to re-fetch it, so the model reads a gap rather than

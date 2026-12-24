@@ -55,6 +55,9 @@ CONSUMERS = {
     "FLARE_TENANT_ID": ("n8n", "task-runners"),
     "FOFA_API_KEY": ("n8n", "task-runners"),
     "SHODAN_API_KEY": ("n8n", "task-runners"),
+    "CENSYS_API_ID": ("n8n", "task-runners"),
+    "CENSYS_API_SECRET": ("n8n", "task-runners"),
+    "BINARYEDGE_API_KEY": ("n8n", "task-runners"),
     "GRAYHATWARFARE_API_KEY": ("n8n", "task-runners"),
     "NVD_API_KEY": ("n8n", "task-runners", "open-webui"),
     "TAVILY_API_KEY": ("n8n", "task-runners"),
@@ -181,6 +184,11 @@ def _set(key: str, value: str) -> dict:
     err = check_vendor_key(key) or check_value(value)
     if err:
         return {"ok": False, "error": err}
+    if key == "FOFA_API_KEY":
+        value = se.normalize_fofa_key(value)
+        err = check_value(value)
+        if err:
+            return {"ok": False, "error": err}
     try:
         se.set_value(key, value, tier="vendors")
         _scrub_env(key)

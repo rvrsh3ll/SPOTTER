@@ -263,6 +263,103 @@ def main() -> None:
     blob = json.dumps(rendered)
     check("registrant_rendered", "sub0.example.com" in blob, blob[:200])
 
+    # Evidence slots are built from the nodes the fetch returned. A Technology
+    # label the old fetch omitted must show up with its version and CVE match,
+    # and a missing mission must be a gap rather than a filled chain.
+    ev_nodes = [
+        _node("i-9", "individual", "analyst@example.com", email="analyst@example.com",
+              tech_stack=json.dumps(["Microsoft Exchange"])),
+        _node("t-tech", "Technology", "Microsoft Exchange",
+              name="Microsoft Exchange", vendor="Microsoft", version="2019",
+              cve_count=1, is_high_value=True, source="domain-recon", domain="example.com",
+              cves=json.dumps([{"cve_id": "CVE-2024-21413", "severity": "high", "match": "cpe"}]),
+              mitre_techniques=json.dumps([{"technique_id": "T1190"}])),
+        _node("t-low", "technology", "OpenSSH",
+              name="OpenSSH", version="8.9", source="nmap", domain="example.com"),
+        _node("s-nginx", "service", "10.1.1.8 (1 port)",
+              product="nginx", version="1.25.3", port="443", ip="10.1.1.8",
+              source="nmap", domain="example.com"),
+    ]
+    ev_edges = [
+        {"s": "i-9", "t": "t-tech", "l": "USES_TECH"},
+    ]
+    ev_graph = {"nodes": ev_nodes, "edges": ev_edges}
+    with patched({"requests": build_fake_requests(ev_graph)},
+                 {"NEO4J_HTTP_URL": "http://neo4j.invalid:7474",
+                  "NEO4J_PASSWORD": "x", "FLOWSINT_SKETCH_ID": "smoke-sketch"}):
+        ev = run_code_node(code, PAYLOAD)
+    scen = ev.get("scenarios") or []
+    by_lens = {s.get("lens"): s for s in scen}
+    tech_rows = ev.get("vulnerable_tech") or []
+    tech_names = {t.get("name") for t in tech_rows}
+    check("tech_label_loaded", "Microsoft Exchange" in tech_names and "OpenSSH" in tech_names, tech_names)
+    exchange = next((t for t in tech_rows if t.get("name") == "Microsoft Exchange"), {})
+    check("tech_cve_match", (exchange.get("cves") or [{}])[0].get("match") == "cpe"
+          and (exchange.get("cves") or [{}])[0].get("cve_id") == "CVE-2024-21413", exchange.get("cves"))
+    check("service_product_loaded", any(t.get("product") == "nginx" and str(t.get("port")) == "443" for t in tech_rows),
+          [(t.get("product"), t.get("port")) for t in tech_rows])
+    ident = by_lens.get("identity") or {}
+    ident_chain = ident.get("chain") or ""
+    check("identity_cites_person", ident.get("status") == "scenario" and "analyst@example.com" in ident_chain,
+          ident_chain)
+    check("identity_cites_edge", "USES_TECH" in ident_chain, ident_chain)
+    check("identity_reads_as_access", "access avenue" in ident_chain.lower()
+          and "sign-in secret" in ident_chain, ident_chain)
+    exposed = by_lens.get("exposed_technology") or {}
+    exposed_chain = exposed.get("chain") or ""
+    check("tech_scenario_cites_version",
+          exposed.get("status") == "scenario" and "2019" in exposed_chain and "CVE-2024-21413" in exposed_chain
+          and "match=cpe" in exposed_chain, exposed_chain)
+    check("tech_scenario_validates", exposed.get("next_action") == "validate", exposed.get("next_action"))
+    objective = by_lens.get("objective") or {}
+    check("mission_gap", objective.get("status") == "gap" and objective.get("gap_reason") == "no_anchor"
+          and not objective.get("difficulty"), objective)
+    blob_l = json.dumps(ev).lower()
+    check("no_tool_recipe", "rubeus" not in blob_l and "certipy" not in blob_l and "pass-the-hash" not in blob_l, "")
+
+    # A lone mailbox with no edge used to render as one sentence. The avenue has
+    # to say what access that absence rules out, and it must not wear a difficulty.
+    lone_graph = {"nodes": [_node("i-1", "individual", "lead@unmanned.example",
+                                  email="lead@unmanned.example")], "edges": []}
+    with patched({"requests": build_fake_requests(lone_graph)},
+                 {"NEO4J_HTTP_URL": "http://neo4j.invalid:7474",
+                  "NEO4J_PASSWORD": "x", "FLOWSINT_SKETCH_ID": "smoke-sketch"}):
+        lone = run_code_node(code, {**PAYLOAD, "mission_statement": "Identify internet-facing hosts."})
+    lone_id = next((s for s in (lone.get("scenarios") or []) if s.get("lens") == "identity"), {})
+    lone_chain = lone_id.get("chain") or ""
+    check("lone_identity_explains_gap",
+          lone_id.get("status") == "scenario" and lone_id.get("next_action") == "enrich"
+          and not lone_id.get("difficulty")
+          and "nothing further is linked" in lone_chain
+          and "not a path into a system" in lone_chain
+          and "lead@unmanned.example" in lone_chain, lone_chain)
+    check("exchange_role", "mailbox" in exposed_chain.lower(), exposed_chain)
+
+    # A second product must explain its place on a path. F5 Nginx is an edge
+    # proxy: a weakness there is initial access into the network behind it.
+    # Exchange sorts first because it has a CVE, so F5 lands in the objective slot.
+    role_nodes = [
+        _node("i-edge", "individual", "ops@example.com", email="ops@example.com"),
+        _node("t-ex", "Technology", "Microsoft Exchange",
+              name="Microsoft Exchange", vendor="Microsoft", version="2019",
+              cve_count=1, source="domain-recon", domain="example.com",
+              cves=json.dumps([{"cve_id": "CVE-2024-21413", "severity": "high", "match": "cpe"}])),
+        _node("t-f5", "Technology", "F5 Nginx",
+              name="F5 Nginx", vendor="F5", version="1.25.3", source="domain-recon",
+              domain="example.com"),
+    ]
+    with patched({"requests": build_fake_requests({"nodes": role_nodes, "edges": []})},
+                 {"NEO4J_HTTP_URL": "http://neo4j.invalid:7474",
+                  "NEO4J_PASSWORD": "x", "FLOWSINT_SKETCH_ID": "smoke-sketch"}):
+        role_ev = run_code_node(code, {**PAYLOAD, "mission_statement": "Identify internet-facing infrastructure."})
+    role_obj = next((s for s in (role_ev.get("scenarios") or []) if s.get("lens") == "objective"), {})
+    role_chain = (role_obj.get("chain") or "")
+    check("f5_role_on_path",
+          "F5 Nginx" in role_chain and "1.25.3" in role_chain
+          and "edge" in role_chain.lower()
+          and "initial access" in role_chain.lower() and "network" in role_chain.lower()
+          and "not a confirmed compromise" in role_chain.lower(), role_chain)
+
     if failures:
         print(f"FAILED ({failures})")
         raise SystemExit(1)

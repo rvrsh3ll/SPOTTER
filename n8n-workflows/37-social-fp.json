@@ -1,0 +1,93 @@
+{
+  "name": "37 - Social Account False Positive",
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "a0b1c2d3-0037-0037-0037-ffffffffffff",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "notes": "POST /webhook/social-fp \u2014 Mark or clear one enriched social account as a false positive on an Individual. Body: {individual_id, url, action: 'false_positive'|'clear', profile_id?}. Writes social_false_positives (a JSON list of normalized URLs) on the person. When profile_id is set, also sets false_positive on that SocialProfile node. sketch_id is injected by the dashboard. A full list (200) is refused rather than truncated."
+  },
+  "id": "spotter-workflow-37",
+  "tags": [
+    {
+      "name": "SPOTTER"
+    },
+    {
+      "name": "Dossier"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "a0b1c2d3-0037-0037-0037-000000000001",
+      "name": "Social FP Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "social-fp",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "social-fp"
+    },
+    {
+      "id": "a0b1c2d3-0037-0037-0037-000000000002",
+      "name": "Update Social FP",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "python",
+        "pythonCode": "import sys, os, json\nsys.path.insert(0, '/data/scripts')\nimport requests as req\nimport flowsint_client as fc\n\nFLOWSINT_URL = os.environ.get('FLOWSINT_API_URL', 'http://flowsint-api-prod:5001').rstrip('/')\nKEY = os.environ.get('FLOWSINT_API_KEY', '')\nSK = os.environ.get('FLOWSINT_SKETCH_ID', '')\n_sb = _items[0].get('json', {}) if _items else {}\n_sb = _sb.get('body', _sb) if isinstance(_sb.get('body'), dict) else _sb\nSK = _sb.get('sketch_id') or SK\nHJ = {'Authorization': f'Bearer {KEY}', 'Content-Type': 'application/json'}\n\nitem = _items[0].get('json', {}) if _items else {}\nbody = item.get('body', item) if isinstance(item.get('body'), dict) else item\n\nind_id = str(body.get('individual_id') or '').strip()\naction = str(body.get('action') or '').strip().lower()\nprofile_id = str(body.get('profile_id') or '').strip()\nraw_url = str(body.get('url') or '').strip()\n\ndef _key(url):\n    u = str(url or '').strip()\n    if not u:\n        return ''\n    u = u.split('#', 1)[0].strip()\n    if u.endswith('/'):\n        u = u[:-1]\n    return u.lower()\n\nurl = _key(raw_url)\n\nif not ind_id:\n    return [{'json': {'ok': False, 'error': 'individual_id is required'}}]\nif action not in ('false_positive', 'clear'):\n    return [{'json': {'ok': False, 'error': \"action must be 'false_positive' or 'clear'\"}}]\nif not url or len(url) > 2000:\n    return [{'json': {'ok': False, 'error': 'url is required'}}]\n\ntry:\n    node = fc.get_node_by_id(ind_id, sketch_id=SK)\n    if not node:\n        return [{'json': {'ok': False, 'error': 'Individual %s not found' % ind_id}}]\n    props = node.get('nodeProperties') or {}\nexcept Exception as e:\n    return [{'json': {'ok': False, 'error': 'Graph fetch failed: %s' % e}}]\n\nraw_fp = props.get('social_false_positives') or '[]'\ntry:\n    fp_list = json.loads(raw_fp) if isinstance(raw_fp, str) else (raw_fp if isinstance(raw_fp, list) else [])\nexcept Exception:\n    fp_list = []\nif not isinstance(fp_list, list):\n    fp_list = []\nnorm, seen = [], set()\nfor entry in fp_list:\n    k = _key(entry)\n    if k and k not in seen:\n        seen.add(k)\n        norm.append(k)\n\nif action == 'false_positive':\n    if url not in seen:\n        if len(norm) >= 200:\n            return [{'json': {'ok': False, 'error': 'false-positive list is full (200)'}}]\n        norm.append(url)\nelse:\n    norm = [k for k in norm if k != url]\n\ntry:\n    r2 = req.put(\n        '%s/api/sketches/%s/nodes/edit' % (FLOWSINT_URL, SK),\n        headers=HJ,\n        json={'nodeId': ind_id, 'updates': {'nodeProperties.social_false_positives': json.dumps(norm)}},\n        timeout=20,\n    )\n    r2.raise_for_status()\nexcept Exception as e:\n    return [{'json': {'ok': False, 'error': 'Node update failed: %s' % e}}]\n\nprofile_error = ''\nif profile_id:\n    try:\n        r3 = req.put(\n            '%s/api/sketches/%s/nodes/edit' % (FLOWSINT_URL, SK),\n            headers=HJ,\n            json={'nodeId': profile_id, 'updates': {\n                'nodeProperties.false_positive': action == 'false_positive'}},\n            timeout=20,\n        )\n        r3.raise_for_status()\n    except Exception as e:\n        profile_error = str(e)\n\nout = {\n    'ok': True,\n    'individual_id': ind_id,\n    'action': action,\n    'url': url,\n    'false_positives': norm,\n}\nif profile_error:\n    out['profile_error'] = profile_error\nreturn [{'json': out}]\n"
+      }
+    },
+    {
+      "id": "a0b1c2d3-0037-0037-0037-000000000003",
+      "name": "Return Status",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}"
+      }
+    }
+  ],
+  "connections": {
+    "Social FP Webhook": {
+      "main": [
+        [
+          {
+            "node": "Update Social FP",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Social FP": {
+      "main": [
+        [
+          {
+            "node": "Return Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

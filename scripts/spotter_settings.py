@@ -54,6 +54,131 @@ META_KEY = "settings"
 #
 # `group` and `label` drive the Configuration panel; `help` is the hint text.
 SETTINGS_SPEC: Dict[str, Dict[str, Any]] = {
+    # --- Third-party connections ---
+    # A hard gate on the outbound call, not a hidden checkbox. Off skips that
+    # vendor and the run says the module was disabled. Default 1, so an
+    # existing install keeps today's behavior until an operator turns one off.
+    # The panel override wins over a .env pin of the same name.
+    "FLARE_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "Flare.io",
+        "help": "Off skips api.flare.io in domain recon, individual ingest, and "
+                "Super-Enrich. The run says the module was disabled.",
+    },
+    "SHODAN_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "Shodan",
+        "help": "Off skips the Shodan API and InternetDB. Censys has its own switch. "
+                "Probes of the engagement target are unchanged.",
+    },
+    "FOFA_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "FOFA",
+        "help": "Off skips fofa.info. It does not fall through to probing the target.",
+    },
+    "CENSYS_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "Censys",
+        "help": "Off skips search.censys.io. Shodan is a separate switch.",
+    },
+    "BINARYEDGE_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "BinaryEdge",
+        "help": "Off skips api.binaryedge.io.",
+    },
+    "GRAYHAT_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "GreyHat Warfare",
+        "help": "Off skips the GreyHat index of public buckets. Active name guessing "
+                "has its own switch.",
+    },
+    "BUCKET_PROBE_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "Cloud bucket probes",
+        "help": "Off stops active AWS, GCS, and Azure name guessing. GreyHat stays "
+                "on unless its own switch is off.",
+    },
+    "THC_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "ip.thc.org",
+        "help": "Off skips subdomain, CNAME, and reverse-DNS lookups on ip.thc.org.",
+    },
+    "IPINFO_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "ipinfo.io",
+        "help": "Off skips the ipinfo.io hosting and ASN lookup.",
+    },
+    "RDAP_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "RDAP",
+        "help": "Off skips RDAP registration lookups.",
+    },
+    "CT_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "Certificate transparency",
+        "help": "Off skips CertKit and CertCreep (crt.sh and precert.ru).",
+    },
+    "HH_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "HeadHunter (hh.ru)",
+        "help": "Off skips hh.ru employer and vacancy lookups.",
+    },
+    "TAVILY_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "Tavily",
+        "help": "Off skips Tavily search and the Tavily site-crawl backend.",
+    },
+    "SERP_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "Search engines",
+        "help": "Off skips SerpAPI, Bing, and DuckDuckGo for the LinkedIn index and "
+                "for job search. This path does not contact linkedin.com.",
+    },
+    "EDGAR_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "SEC EDGAR",
+        "help": "Off skips SEC EDGAR. The same name as the deployment pin: a value "
+                "saved here wins over EDGAR_ENABLED in .env.",
+    },
+    "LINKEDIN_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "LinkedIn sidecar",
+        "help": "Off skips the LinkedIn sidecar used by social enrichment and "
+                "Super-Enrich. The company-page index via search engines is the "
+                "Search engines switch.",
+    },
+    "MAIGRET_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "Maigret",
+        "help": "Off skips Maigret username search and socid profile extraction.",
+    },
+    "NVD_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "NVD",
+        "help": "Off skips services.nvd.nist.gov. An empty skip is not stored as "
+                "a clean product with no CVEs.",
+    },
+    "MITRE_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "MITRE ATT&CK download",
+        "help": "Off skips downloading the ATT&CK bundle. A bundle already on disk "
+                "still loads.",
+    },
+    "RUS_CORP_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "Russian corporate portals",
+        "help": "Off skips the Russian corporate-registry lookups.",
+    },
+    "RUS_LEAK_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "Russian leak databases",
+        "help": "Off skips Russian leak-database lookups.",
+    },
+    "TELEGRAM_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Third-party connections", "label": "Telegram OSINT bots",
+        "help": "Off skips Telegram bot API calls.",
+    },
     # --- Attack path analysis (workflow 04) ---
     "MAX_ATTACK_HOPS": {
         "type": "int", "default": 4, "lo": 1, "hi": 8,
@@ -180,6 +305,188 @@ SETTINGS_SPEC: Dict[str, Dict[str, Any]] = {
         "group": "Passive DNS (ip.thc.org)", "label": "Request timeout (s)",
         "help": "Per-request timeout. The service is free and best-effort, so "
                 "treat slowness as expected rather than exceptional.",
+    },
+    # --- OSINT third-party APIs ---
+    # The campaign proxy is the default for every external lookup. Each vendor
+    # has its own bypass: on sends that vendor's calls from this host. Target
+    # probes and DNS stay on the campaign proxy. The kill switch still refuses
+    # a direct hop. Default 0, so an existing install keeps using the proxy.
+    "FLARE_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "Flare.io: Bypass Proxy",
+        "help": "On = call api.flare.io from this host, skipping the campaign "
+                "proxy. The host address is then visible to Flare. Off = honour "
+                "the campaign proxy. The kill switch still refuses a direct hop.",
+    },
+    "SHODAN_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "Shodan: Bypass Proxy",
+        "help": "On = query api.shodan.io and internetdb.shodan.io from this "
+                "host, skipping the campaign proxy. Shodan/Cloudflare refuse "
+                "most Tor exits (HTTP 403), which makes a proxied run look empty. "
+                "The host address is then visible to Shodan. Censys has its own "
+                "switch. Target probes stay on the campaign proxy. Off = honour "
+                "the campaign proxy. The kill switch still refuses a direct hop.",
+    },
+    "FOFA_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "FOFA: Bypass Proxy",
+        "help": "On = query fofa.info from this host, skipping the campaign "
+                "proxy. Use this when FOFA refuses the campaign egress. The host "
+                "address is then visible to FOFA. BinaryEdge has its own switch. "
+                "Off = honour the campaign proxy. The kill switch still refuses "
+                "a direct hop.",
+    },
+    "CENSYS_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "Censys: Bypass Proxy",
+        "help": "On = query search.censys.io from this host, skipping the "
+                "campaign proxy. The host address is then visible to Censys. "
+                "Off = honour the campaign proxy. The kill switch still refuses "
+                "a direct hop.",
+    },
+    "BINARYEDGE_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "BinaryEdge: Bypass Proxy",
+        "help": "On = query api.binaryedge.io from this host, skipping the "
+                "campaign proxy. The host address is then visible to BinaryEdge. "
+                "Off = honour the campaign proxy. The kill switch still refuses "
+                "a direct hop.",
+    },
+    "GRAYHAT_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "GreyHat Warfare: Bypass Proxy",
+        "help": "On = query buckets.grayhatwarfare.com from this host, skipping "
+                "the campaign proxy. The host address is then visible to GreyHat. "
+                "Active bucket name guessing has its own switch. Off = honour the "
+                "campaign proxy. The kill switch still refuses a direct hop.",
+    },
+    "BUCKET_PROBE_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "Cloud bucket probes: Bypass Proxy",
+        "help": "On = probe AWS, GCS, and Azure bucket names from this host, "
+                "skipping the campaign proxy. The host address is then visible "
+                "to those providers. GreyHat has its own switch. Off = honour "
+                "the campaign proxy. The kill switch still refuses a direct hop.",
+    },
+    "THC_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "ip.thc.org: Bypass Proxy",
+        "help": "On = call ip.thc.org from this host, skipping the campaign "
+                "proxy. The host address is then visible to ip.thc.org. Target "
+                "probes and DNS stay on the campaign proxy. Off = honour the "
+                "campaign proxy. The kill switch still refuses a direct hop.",
+    },
+    "IPINFO_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "ipinfo.io: Bypass Proxy",
+        "help": "On = call ipinfo.io from this host, skipping the campaign "
+                "proxy. The host address is then visible to ipinfo. Off = honour "
+                "the campaign proxy. The kill switch still refuses a direct hop.",
+    },
+    "RDAP_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "RDAP: Bypass Proxy",
+        "help": "On = call the RDAP servers from this host, skipping the "
+                "campaign proxy. The host address is then visible to those "
+                "servers. Off = honour the campaign proxy. The kill switch still "
+                "refuses a direct hop.",
+    },
+    "CT_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "Certificate transparency: Bypass Proxy",
+        "help": "On = call CertKit and CertCreep (crt.sh and precert.ru) from "
+                "this host, skipping the campaign proxy. The host address is "
+                "then visible to those services. Off = honour the campaign "
+                "proxy. The kill switch still refuses a direct hop.",
+    },
+    "HH_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "HeadHunter (hh.ru): Bypass Proxy",
+        "help": "On = call hh.ru from this host, skipping the campaign proxy. "
+                "The host address is then visible to HeadHunter. Off = honour "
+                "the campaign proxy. The kill switch still refuses a direct hop.",
+    },
+    "TAVILY_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "Tavily: Bypass Proxy",
+        "help": "On = call api.tavily.com from this host, skipping the campaign "
+                "proxy. The host address is then visible to Tavily. A crawl of "
+                "the engagement target stays on the campaign proxy. Off = honour "
+                "the campaign proxy. The kill switch still refuses a direct hop.",
+    },
+    "SERP_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "Search engines: Bypass Proxy",
+        "help": "On = call SerpAPI, Bing, and DuckDuckGo from this host, "
+                "skipping the campaign proxy. The host address is then visible "
+                "to those engines. This path does not contact linkedin.com. "
+                "Off = honour the campaign proxy. The kill switch still refuses "
+                "a direct hop.",
+    },
+    "EDGAR_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "SEC EDGAR: Bypass Proxy",
+        "help": "On = call SEC EDGAR from this host, skipping the campaign "
+                "proxy. The host address is then visible to the SEC. Off = "
+                "honour the campaign proxy. The kill switch still refuses a "
+                "direct hop.",
+    },
+    "LINKEDIN_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "LinkedIn sidecar: Bypass Proxy",
+        "help": "On = the LinkedIn sidecar calls LinkedIn from its own host, "
+                "skipping the campaign proxy. That host's address is then "
+                "visible to LinkedIn. Off = the sidecar uses the campaign "
+                "proxy. The kill switch still refuses a direct hop.",
+    },
+    "MAIGRET_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "Maigret: Bypass Proxy",
+        "help": "On = Maigret and socid call those sites from the sidecar host, "
+                "skipping the campaign proxy. That host's address is then "
+                "visible to the sites. Off = the sidecar uses the campaign "
+                "proxy. The kill switch still refuses a direct hop.",
+    },
+    "NVD_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "NVD: Bypass Proxy",
+        "help": "On = call services.nvd.nist.gov from this host, skipping the "
+                "campaign proxy. The host address is then visible to NVD. Off = "
+                "honour the campaign proxy. The kill switch still refuses a "
+                "direct hop.",
+    },
+    "MITRE_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "MITRE ATT&CK download: Bypass Proxy",
+        "help": "On = download the ATT&CK bundle from this host, skipping the "
+                "campaign proxy. The host address is then visible to MITRE. A "
+                "bundle already on disk is not downloaded again. Off = honour "
+                "the campaign proxy. The kill switch still refuses a direct hop.",
+    },
+    "RUS_CORP_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "Russian corporate portals: Bypass Proxy",
+        "help": "On = call the Russian corporate-registry portals from this "
+                "host, skipping the campaign proxy. The host address is then "
+                "visible to those portals. Off = honour the campaign proxy. "
+                "The kill switch still refuses a direct hop.",
+    },
+    "RUS_LEAK_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "Russian leak databases: Bypass Proxy",
+        "help": "On = call the Russian leak databases from this host, skipping "
+                "the campaign proxy. The host address is then visible to those "
+                "services. Off = honour the campaign proxy. The kill switch "
+                "still refuses a direct hop.",
+    },
+    "TELEGRAM_BYPASS_PROXY": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "OSINT egress", "label": "Telegram OSINT bots: Bypass Proxy",
+        "help": "On = call the Telegram bot API from this host, skipping the "
+                "campaign proxy. The host address is then visible to Telegram. "
+                "Off = honour the campaign proxy. The kill switch still refuses "
+                "a direct hop.",
     },
     # --- Flare.io domain breach export (workflow 13) ---
     # The domain credential search is paged to completion; these bound how much
@@ -378,7 +685,7 @@ SETTINGS_SPEC: Dict[str, Dict[str, Any]] = {
     # --- Company-website crawl (workflow 13, `org` source) ---
     "SITE_TAVILY": {
         "type": "int", "default": 0, "lo": 0, "hi": 2,
-        "group": "Organization", "label": "Website crawl backend",
+        "group": "Organization", "label": "Website crawl backend (unused; use Active > Site Clone)",
         "help": "0 = SPOTTER's own crawler: sitemap-first discovery, requests "
                 "leave from the campaign egress, and nothing but the target's "
                 "own domain is ever fetched. 1 = Tavily /map + /extract: Tavily "
@@ -418,10 +725,84 @@ SETTINGS_SPEC: Dict[str, Dict[str, Any]] = {
     },
     "SITE_MAX_SECONDS": {
         "type": "int", "default": 180, "lo": 10, "hi": 900,
-        "group": "Organization", "label": "Website crawl ceiling (s)",
+        "group": "Organization", "label": "Website crawl ceiling (s) (unused; use Active > Site Clone)",
         "help": "Wall-clock stop for the crawl, whatever the page count. The "
                 "crawl is rate-limited, so a large page budget needs a matching "
                 "ceiling or it stops early and silently.",
+    },
+    "SITE_FETCH_PDF": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "Organization", "label": "Fetch in-scope PDFs",
+        "help": "1 = the website crawler also fetches in-scope .pdf URLs "
+                "(same domain lock, same per-page byte cap) and indexes the "
+                "extracted text. Off by default: a brochure-heavy site can "
+                "burn the page budget on filings.",
+    },
+    # --- Retrieved-content translation (website crawl, hh.ru, EyeWitness, PDFs) ---
+    "TRANSLATE_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Translation", "label": "Translate retrieved content",
+        "help": "Local translation of retrieved foreign-language text through "
+                "the analysis model. Originals stay stored; the translation is "
+                "a parallel field. Off = never call the model for this.",
+    },
+    "TRANSLATE_TARGET_LANG": {
+        "type": "str", "default": "en",
+        "choices": ["en", "ru", "uk", "zh", "ja", "ko", "ar"],
+        "group": "Translation", "label": "Target language",
+        "help": "Language retrieved content is translated into. The original "
+                "is always kept for citations and matching.",
+    },
+    "TRANSLATE_ON_INGEST": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Translation", "label": "Translate at ingest",
+        "help": "1 = translate short org fields and website RAG chunks during "
+                "the crawl. 0 = original only at ingest; the operator can still "
+                "request a translation from a card. Turning this off avoids "
+                "queueing vLLM behind a large Russian crawl.",
+    },
+    "TRANSLATE_OCR_ENABLED": {
+        "type": "int", "default": 1, "lo": 0, "hi": 1,
+        "group": "Translation", "label": "Screenshot OCR",
+        "help": "1 = the Web tab can OCR an EyeWitness or GoWitness screenshot "
+                "and translate the text. The image is left untouched; OCR lives "
+                "in a sidecar JSON next to it and is shown on the Web tab and "
+                "to the Prompt tab.",
+    },
+    "TRANSLATE_OCR_ON_INGEST": {
+        "type": "int", "default": 0, "lo": 0, "hi": 1,
+        "group": "Translation", "label": "OCR high-value shots at ingest",
+        "help": "1 = EyeWitness and GoWitness ingest OCR high-value shots "
+                "(default-cred rows, login and management pages) and store a "
+                "short excerpt on the website. Capped at 40 screenshots per "
+                "upload. Off by default so a large sweep does not stall the "
+                "background parse. The Web tab can still OCR one shot at a time.",
+    },
+    "TRANSLATE_MAX_CHARS": {
+        "type": "int", "default": 4000, "lo": 200, "hi": 20000,
+        "group": "Translation", "label": "Max characters per call",
+        "help": "Longer strings are clipped. Website chunks are already ~1500 "
+                "characters; this is the ceiling for a description or OCR dump.",
+    },
+    "TRANSLATE_MAX_CHUNKS": {
+        "type": "int", "default": 80, "lo": 0, "hi": 400,
+        "group": "Translation", "label": "Max translated crawl chunks",
+        "help": "How many website chunks one crawl may send through the model. "
+                "The rest stay original-only. 0 disables chunk translation "
+                "without turning off short-field translation.",
+    },
+    "TRANSLATE_TIMEOUT": {
+        "type": "int", "default": 60, "lo": 5, "hi": 180,
+        "group": "Translation", "label": "Per-call timeout (s)",
+        "help": "Seconds the analysis model may spend on one translation. A "
+                "timeout leaves the original in place and records "
+                "llm_unavailable.",
+    },
+    "TRANSLATE_OCR_MAX_PAGES": {
+        "type": "int", "default": 8, "lo": 1, "hi": 40,
+        "group": "Translation", "label": "Max OCR pages per PDF",
+        "help": "Scanned PDFs with no text layer are OCRed page by page up to "
+                "this cap. Text-layer PDFs ignore it.",
     },
     # --- SEC EDGAR (workflow 13, `org` source) ---
     "EDGAR_MIN_SCORE": {
@@ -568,15 +949,114 @@ SETTINGS_SPEC: Dict[str, Dict[str, Any]] = {
                 "It does not refresh anything — run scripts/sync_poc_mirror.py on "
                 "the host for that.",
     },
+    # --- Russian Corporate Intelligence (workflow 30) ---
+    "RUS_CORP_MAX_REQUESTS": {
+        "type": "int", "default": 30, "lo": 5, "hi": 200,
+        "group": "Russian Corporate Intelligence", "label": "Max requests per query",
+        "help": "Total HTTP requests across all Russian corporate sources (EGRUL, "
+                "rupep, procurement, courts, bailiffs) in one WF30 run. Each source "
+                "is independent; one failing does not block the others.",
+    },
+    "RUS_CORP_TIMEOUT": {
+        "type": "int", "default": 20, "lo": 5, "hi": 120,
+        "group": "Russian Corporate Intelligence", "label": "Per-request timeout (s)",
+        "help": "Per-request timeout for Russian government portals. Raise when "
+                "running through a slow proxy or Tor.",
+    },
+    "RUS_CORP_MAX_SECONDS": {
+        "type": "int", "default": 120, "lo": 10, "hi": 600,
+        "group": "Russian Corporate Intelligence", "label": "Wall-clock cap (s)",
+        "help": "Hard ceiling on the total time spent querying Russian sources. "
+                "Prevents a slow portal from hanging the workflow.",
+    },
+    # --- Russian Leak DBs (workflow 13 extension) ---
+    "RUS_LEAK_MAX_RESULTS": {
+        "type": "int", "default": 50, "lo": 5, "hi": 500,
+        "group": "Russian Leak DBs", "label": "Max breach results per query",
+        "help": "Breach records kept from Reveng.ee per email/username search. "
+                "Higher values give more coverage but increase response size.",
+    },
+    "RUS_LEAK_TIMEOUT": {
+        "type": "int", "default": 20, "lo": 5, "hi": 60,
+        "group": "Russian Leak DBs", "label": "Per-request timeout (s)",
+        "help": "Per-request timeout for Russian leak DB lookups.",
+    },
+    "PHONE_LOOKUP_MAX": {
+        "type": "int", "default": 10, "lo": 1, "hi": 50,
+        "group": "Russian Leak DBs", "label": "Max phone lookups per run",
+        "help": "Russian phone numbers looked up per WF13 run. Each lookup is "
+                "free/keyless (prefix-based carrier/region), so the cost is time, "
+                "not API credits.",
+    },
+    "PHONE_LOOKUP_TIMEOUT": {
+        "type": "int", "default": 10, "lo": 3, "hi": 30,
+        "group": "Russian Leak DBs", "label": "Phone lookup timeout (s)",
+        "help": "Per-request timeout for phone number lookups.",
+    },
+    # --- Telegram OSINT (workflows 03 / 13) ---
+    "TELEGRAM_OSINT_MAX_QUERIES": {
+        "type": "int", "default": 15, "lo": 1, "hi": 100,
+        "group": "Telegram OSINT", "label": "Max bot queries per run",
+        "help": "Total Telegram bot queries (VkHistoryRobot, AllOSINTrobot, etc.) "
+                "per enrichment run. Each query polls for a response, so the cost "
+                "is time (up to TELEGRAM_OSINT_MAX_WAIT seconds each).",
+    },
+    "TELEGRAM_OSINT_MAX_WAIT": {
+        "type": "int", "default": 60, "lo": 10, "hi": 300,
+        "group": "Telegram OSINT", "label": "Max wait per bot response (s)",
+        "help": "How long to poll getUpdates for a response from a Telegram OSINT "
+                "bot before giving up. Bots can be slow; 60s is a reasonable default.",
+    },
+    "TELEGRAM_OSINT_POLL_TIMEOUT": {
+        "type": "int", "default": 15, "lo": 3, "hi": 60,
+        "group": "Telegram OSINT", "label": "Poll timeout (s)",
+        "help": "Long-poll timeout for getUpdates. Higher values reduce API calls "
+                "but delay cancellation.",
+    },
+    # --- Identity Management ---
+    "IDENTITY_AUTO_ROTATE_DAYS": {
+        "type": "int", "default": 7, "lo": 1, "hi": 90,
+        "group": "Identity Management", "label": "Auto-rotate identities after (days)",
+        "help": "Disposable identities older than this are automatically retired "
+                "and replaced on next use. Prevents long-lived identities from "
+                "becoming attributable.",
+    },
+    "IDENTITY_MAX_ACTIVE": {
+        "type": "int", "default": 10, "lo": 1, "hi": 100,
+        "group": "Identity Management", "label": "Max active identities",
+        "help": "Ceiling on non-retired identities. When reached, the oldest "
+                "identity is retired before a new one is created.",
+    },
+    # --- Campaigns (workflows 16 / 17 / 18 / 20) ---
+    # Global per-operator ownership cap. Shared-in campaigns do not count.
+    # Administrators change this from the Configuration panel; it takes effect
+    # on the next list/save without recreating containers. Env remains the
+    # deployment pin for installs that never open the panel.
+    "SPOTTER_MAX_CAMPAIGNS_PER_USER": {
+        "type": "int", "default": 3, "lo": 1, "hi": 10000,
+        "group": "Campaigns", "label": "Max owned campaigns per user",
+        "help": "How many campaigns each operator may own. Shared-in and legacy "
+                "unowned campaigns do not count. Applies globally on the next "
+                "list or create — no container recreate. Clear the field to fall "
+                "back to the deployment .env value (or the built-in 3).",
+    },
 }
 
 # Panel section order. Anything not listed falls to the end alphabetically.
 GROUP_ORDER = [
+    "Third-party connections",
     "Organization",
+    "Translation",
+    "Russian Corporate Intelligence",
+    "Russian Leak DBs",
+    "Telegram OSINT",
+    "Identity Management",
+    "Campaigns",
     "Flare breach export",
     "Super-Enrich",
     "Cloud bucket exposure",
     "Passive DNS (ip.thc.org)",
+    "OSINT egress",
     "Vulnerability scanning",
     "Exploit intelligence",
     "Attack path analysis",
@@ -666,7 +1146,15 @@ def _coerce(spec: Dict[str, Any], raw: Any) -> Any:
     if spec.get("type") == "int":
         value = int(str(raw).strip())
         return max(spec["lo"], min(spec["hi"], value))
-    return str(raw).strip()
+    text = str(raw).strip()
+    choices = spec.get("choices") or []
+    if choices:
+        folded = {str(c).strip().lower(): str(c).strip() for c in choices}
+        hit = folded.get(text.lower())
+        if hit is None:
+            raise ValueError("value %r is not one of %s" % (text, list(choices)))
+        return hit
+    return text
 
 
 # ── Resolution ───────────────────────────────────────────────────────────────
@@ -703,10 +1191,107 @@ def resolve_int(name: str, _stored: Optional[Dict[str, Any]] = None) -> int:
     return int(spec["default"])
 
 
-def resolve_many(names: List[str]) -> Dict[str, int]:
+def resolve_str(name: str, _stored: Optional[Dict[str, Any]] = None) -> str:
+    """Effective string value for `name`: SpotterMeta -> env -> default."""
+    stored = read_settings() if _stored is None else _stored
+    spec = SETTINGS_SPEC.get(name)
+    if spec is None:
+        for candidate in (stored.get(name), os.environ.get(name)):
+            if candidate is None or (isinstance(candidate, str) and not candidate.strip()):
+                continue
+            return str(candidate).strip()
+        return ""
+    for candidate in (stored.get(name), os.environ.get(name)):
+        if candidate is None or (isinstance(candidate, str) and not candidate.strip()):
+            continue
+        try:
+            return str(_coerce(spec, candidate))
+        except (TypeError, ValueError):
+            continue
+    return str(spec["default"])
+
+
+def resolve(name: str, _stored: Optional[Dict[str, Any]] = None) -> Any:
+    """Effective value, int or str, matching SETTINGS_SPEC[name]['type']."""
+    spec = SETTINGS_SPEC.get(name) or {}
+    if spec.get("type") == "str":
+        return resolve_str(name, _stored)
+    return resolve_int(name, _stored)
+
+
+def resolve_many(names: List[str]) -> Dict[str, Any]:
     """Resolve several settings against a single registry read."""
     stored = read_settings()
-    return {n: resolve_int(n, stored) for n in names}
+    return {n: resolve(n, stored) for n in names}
+
+
+class ModuleDisabled(RuntimeError):
+    """A third-party module was turned off in Configuration."""
+
+    def __init__(self, name: str, reason: str = ""):
+        self.name = name
+        self.reason = reason or module_skip_reason(name) or (
+            "%s disabled in Configuration — third-party connection skipped" % name
+        )
+        super().__init__(self.reason)
+
+
+def proxy_bypass(name: str, _stored: Optional[Dict[str, Any]] = None) -> bool:
+    """True when this vendor should skip the campaign proxy.
+
+    `name` is a stem (`FLARE`), the enable flag (`FLARE_ENABLED`), or the
+    bypass flag itself. Unknown names stay on the proxy. Default is off.
+    Reading never raises; a registry failure falls through to env, then off.
+    """
+    key = str(name or "")
+    if key.endswith("_ENABLED"):
+        key = key[: -len("_ENABLED")] + "_BYPASS_PROXY"
+    elif key and not key.endswith("_BYPASS_PROXY"):
+        key = key + "_BYPASS_PROXY"
+    if key not in SETTINGS_SPEC:
+        return False
+    try:
+        return resolve_int(key, _stored) != 0
+    except Exception:
+        return False
+
+
+def module_enabled(name: str, _stored: Optional[Dict[str, Any]] = None) -> bool:
+    """True unless this module is explicitly turned off.
+
+    Unknown names stay enabled: a typo in a caller must not drop a source.
+    A known 0/1 setting is off only when its effective value is 0. Reading
+    never raises; a registry failure falls through to env, then the default.
+    """
+    if name not in SETTINGS_SPEC:
+        return True
+    try:
+        return resolve_int(name, _stored) != 0
+    except Exception:
+        return True
+
+
+def module_skip_reason(name: str, _stored: Optional[Dict[str, Any]] = None) -> str:
+    """Empty when the module should run. A sentence when Configuration turned it off.
+
+    Unknown names and any lookup failure return '' so a typo or a down registry
+    does not drop a source. Never raises.
+    """
+    try:
+        if module_enabled(name, _stored):
+            return ""
+        spec = SETTINGS_SPEC.get(name) or {}
+        label = spec.get("label") or name
+        return "%s disabled in Configuration — third-party connection skipped" % label
+    except Exception:
+        return ""
+
+
+def require_module(name: str, _stored: Optional[Dict[str, Any]] = None) -> None:
+    """Raise ModuleDisabled when `name` is off. No-op when it is on or unknown."""
+    reason = module_skip_reason(name, _stored)
+    if reason:
+        raise ModuleDisabled(name, reason)
 
 
 def effective() -> List[Dict[str, Any]]:
@@ -726,10 +1311,12 @@ def effective() -> List[Dict[str, Any]]:
             source = "default"
         out.append({
             "name": name,
-            "value": resolve_int(name, stored),
+            "value": resolve(name, stored),
             "source": source,
             "default": spec["default"],
-            "lo": spec["lo"], "hi": spec["hi"],
+            "type": spec.get("type") or "int",
+            "choices": list(spec.get("choices") or []),
+            "lo": spec.get("lo"), "hi": spec.get("hi"),
             "group": spec["group"], "label": spec["label"], "help": spec["help"],
             "env_value": (os.environ.get(name) or "").strip() or None,
         })

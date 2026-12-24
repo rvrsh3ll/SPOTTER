@@ -18,11 +18,21 @@ Stdlib only, by design. The host CLI must run with no virtualenv and no pip
 install, and the container image should not need a crypto dependency for this.
 
 The database is a SQLite file (default /data/auth.db, bind-mounted from
-deployment/auth-data/) holding two tables:
+deployment/auth-data/) holding four tables:
 
-  users     — one row per operator; carries the lockout counters
-  sessions  — one row per live login; only the SHA-256 of the cookie is stored,
-              so a stolen database cannot be replayed as a session cookie
+  users                 — one row per operator; carries the lockout counters
+  sessions              — one row per live login; only the SHA-256 of the cookie is stored,
+                          so a stolen database cannot be replayed as a session cookie
+  operator_llm_keys     — one sealed Open WebUI token per operator
+  operator_transcripts  — one sealed Prompt-tab transcript per operator and campaign
+
+The token and the transcripts are sealed with a key that is NOT in this file.
+SPOTTER_OPERATOR_STATE_KEY lives in the machine secret tier. A copy of auth.db
+without that key does not yield either value. The construction is HMAC-SHA256
+in counter mode, then HMAC-SHA256 over the ciphertext (encrypt-then-MAC). The
+two keys are domain-separated from the env value. Each value gets its own
+random 16-byte nonce. This stays in the stdlib so the host CLI can import this
+module without an extra package.
 
 Password format is self-describing so the cost parameters can be raised later
 without invalidating existing rows:
@@ -35,6 +45,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
@@ -136,6 +147,18 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_username ON sessions(username);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires  ON sessions(expires_at);
+CREATE TABLE IF NOT EXISTS operator_llm_keys (
+    username   TEXT PRIMARY KEY,
+    ciphertext BLOB NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS operator_transcripts (
+    username    TEXT NOT NULL,
+    campaign_id TEXT NOT NULL,
+    ciphertext  BLOB NOT NULL,
+    updated_at  REAL NOT NULL,
+    PRIMARY KEY (username, campaign_id)
+);
 """
 
 
@@ -297,6 +320,8 @@ def delete_user(conn: sqlite3.Connection, username: str) -> None:
     if cur.rowcount == 0:
         raise KeyError(name)
     conn.execute("DELETE FROM sessions WHERE username = ?", (name,))
+    conn.execute("DELETE FROM operator_llm_keys WHERE username = ?", (name,))
+    conn.execute("DELETE FROM operator_transcripts WHERE username = ?", (name,))
     conn.commit()
 
 
@@ -671,3 +696,270 @@ def purge_expired(conn: sqlite3.Connection) -> int:
     )
     conn.commit()
     return cur.rowcount
+
+
+# ── Per-operator LLM token and Prompt-tab transcript ─────────────────────────
+# Sealed at rest. The wrapping key is SPOTTER_OPERATOR_STATE_KEY and is never
+# written into this database. Rows are readable only by the code that already
+# knows which operator the session resolved to; nothing here lists every token.
+
+STATE_KEY_ENV = "SPOTTER_OPERATOR_STATE_KEY"
+LLM_KEY_MAX = 4096
+TRANSCRIPT_MAX_BYTES = 1_500_000
+_CAMP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_NONE_CAMPAIGN = "_none"
+_SEAL_MAGIC = b"os1"
+_NONCE_LEN = 16
+_TAG_LEN = 32
+_HIST_ROLES = frozenset({"user", "assistant", "system", "tool"})
+_LOG_ROLES = frozenset({"user", "assistant", "error", "tool"})
+
+
+class StateKeyMissing(Exception):
+    """SPOTTER_OPERATOR_STATE_KEY is unset or too short. Refuse to store plaintext."""
+
+
+class StateCorrupt(Exception):
+    """A sealed value failed authentication. Do not overwrite it with empty."""
+
+
+class StateTooLarge(Exception):
+    """The transcript does not fit the per-campaign cap."""
+
+
+def state_configured() -> bool:
+    try:
+        _state_keys()
+    except StateKeyMissing:
+        return False
+    return True
+
+
+def _state_keys() -> Tuple[bytes, bytes]:
+    raw = (os.environ.get(STATE_KEY_ENV) or "").strip()
+    if len(raw) < 32:
+        raise StateKeyMissing(
+            f"{STATE_KEY_ENV} must be at least 32 characters"
+        )
+    master = raw.encode("utf-8")
+    enc = hmac.new(master, b"spotter-operator-state-enc-v1", hashlib.sha256).digest()
+    mac = hmac.new(master, b"spotter-operator-state-mac-v1", hashlib.sha256).digest()
+    return enc, mac
+
+
+def _xor_stream(key: bytes, nonce: bytes, data: bytes) -> bytes:
+    out = bytearray(len(data))
+    offset = 0
+    counter = 0
+    while offset < len(data):
+        block = hmac.new(
+            key, b"stream" + nonce + counter.to_bytes(8, "big"), hashlib.sha256
+        ).digest()
+        take = min(len(block), len(data) - offset)
+        for i in range(take):
+            out[offset + i] = data[offset + i] ^ block[i]
+        offset += take
+        counter += 1
+    return bytes(out)
+
+
+def seal(plaintext: bytes) -> bytes:
+    """Encrypt-then-MAC. A fresh nonce is stored with the ciphertext."""
+    enc_key, mac_key = _state_keys()
+    nonce = secrets.token_bytes(_NONCE_LEN)
+    ct = _xor_stream(enc_key, nonce, plaintext)
+    tag = hmac.new(mac_key, nonce + ct, hashlib.sha256).digest()
+    return _SEAL_MAGIC + nonce + tag + ct
+
+
+def open_sealed(blob: bytes) -> bytes:
+    """Return the plaintext, or raise StateCorrupt / StateKeyMissing."""
+    enc_key, mac_key = _state_keys()
+    if not isinstance(blob, (bytes, bytearray)):
+        raise StateCorrupt("sealed value is not bytes")
+    blob = bytes(blob)
+    need = len(_SEAL_MAGIC) + _NONCE_LEN + _TAG_LEN
+    if len(blob) < need or not hmac.compare_digest(blob[:len(_SEAL_MAGIC)], _SEAL_MAGIC):
+        raise StateCorrupt("sealed value is not an operator-state blob")
+    off = len(_SEAL_MAGIC)
+    nonce = blob[off:off + _NONCE_LEN]
+    off += _NONCE_LEN
+    tag = blob[off:off + _TAG_LEN]
+    ct = blob[off + _TAG_LEN:]
+    expect = hmac.new(mac_key, nonce + ct, hashlib.sha256).digest()
+    if not hmac.compare_digest(tag, expect):
+        raise StateCorrupt("sealed value failed authentication")
+    return _xor_stream(enc_key, nonce, ct)
+
+
+def campaign_state_id(campaign_id: Optional[str]) -> str:
+    """Normalise a campaign id. Empty becomes the no-campaign bucket."""
+    cid = str(campaign_id or "").strip() or _NONE_CAMPAIGN
+    if not _CAMP_RE.match(cid):
+        raise ValueError("campaign id is not a safe token")
+    return cid
+
+
+def _blob(row: Optional[sqlite3.Row]) -> Optional[bytes]:
+    if row is None:
+        return None
+    raw = row["ciphertext"]
+    if isinstance(raw, memoryview):
+        return bytes(raw)
+    if isinstance(raw, bytes):
+        return raw
+    raise StateCorrupt("sealed value is not bytes")
+
+
+def set_llm_key(conn: sqlite3.Connection, username: str, key: str) -> None:
+    """Store one Open WebUI token, or delete the row when `key` is empty."""
+    name = normalise_username(username)
+    token = (key or "").strip()
+    if not token:
+        conn.execute("DELETE FROM operator_llm_keys WHERE username = ?", (name,))
+        conn.commit()
+        return
+    if len(token) > LLM_KEY_MAX or "\x00" in token or "\n" in token or "\r" in token:
+        raise ValueError("API key is empty, too long, or contains a control character")
+    blob = seal(token.encode("utf-8"))
+    conn.execute(
+        "INSERT INTO operator_llm_keys (username, ciphertext, updated_at) VALUES (?, ?, ?) "
+        "ON CONFLICT(username) DO UPDATE SET ciphertext = excluded.ciphertext, "
+        "updated_at = excluded.updated_at",
+        (name, blob, time.time()),
+    )
+    conn.commit()
+
+
+def get_llm_key(conn: sqlite3.Connection, username: str) -> str:
+    """The operator's token, or '' when none is stored.
+
+    StateCorrupt means a row exists and did not open. Callers must not replace
+    that row with an empty value.
+    """
+    name = normalise_username(username)
+    row = conn.execute(
+        "SELECT ciphertext FROM operator_llm_keys WHERE username = ?", (name,)
+    ).fetchone()
+    blob = _blob(row)
+    if blob is None:
+        return ""
+    try:
+        return open_sealed(blob).decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise StateCorrupt("sealed API key is not text") from exc
+
+
+def _clip_str(value: Any, limit: int) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    return value[:limit]
+
+
+def clean_transcript(payload: Any) -> Dict[str, Any]:
+    """Keep the two lists the Prompt tab replays, and refuse an oversize body."""
+    if not isinstance(payload, dict):
+        raise ValueError("transcript must be an object")
+    hist = payload.get("chatHistory") or []
+    log = payload.get("chatLog") or []
+    if not isinstance(hist, list) or not isinstance(log, list):
+        raise ValueError("transcript lists are required")
+    if len(hist) > 400 or len(log) > 2000:
+        raise StateTooLarge("transcript has too many entries")
+    clean_hist: List[Dict[str, Any]] = []
+    for item in hist:
+        if not isinstance(item, dict):
+            continue
+        role = _clip_str(item.get("role"), 32) or ""
+        content = item.get("content")
+        if not isinstance(content, str):
+            continue
+        if role not in _HIST_ROLES:
+            continue
+        clean_hist.append({"role": role, "content": content[:200000]})
+    clean_log: List[Dict[str, Any]] = []
+    for item in log:
+        if not isinstance(item, dict):
+            continue
+        role = _clip_str(item.get("role"), 32) or ""
+        if role not in _LOG_ROLES:
+            continue
+        entry: Dict[str, Any] = {"role": role}
+        for src, dest, limit in (
+            ("ts", "ts", 40),
+            ("content", "content", 200000),
+            ("name", "name", 120),
+            ("outcome", "outcome", 4000),
+            ("model", "model", 200),
+        ):
+            text = _clip_str(item.get(src), limit)
+            if text is not None:
+                entry[dest] = text
+        if "args" in item:
+            entry["args"] = item["args"]
+        if "result" in item:
+            entry["result"] = item["result"]
+        if isinstance(item.get("usage"), dict):
+            entry["usage"] = item["usage"]
+        clean_log.append(entry)
+    body = {"chatHistory": clean_hist, "chatLog": clean_log}
+    try:
+        raw = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise ValueError("transcript is not JSON") from exc
+    if len(raw) > TRANSCRIPT_MAX_BYTES:
+        raise StateTooLarge("transcript exceeds the 1.5 MB campaign cap")
+    return body
+
+
+def set_transcript(conn: sqlite3.Connection, username: str, campaign_id: str,
+                   payload: Any) -> None:
+    """Store one campaign transcript. `payload` None deletes the row."""
+    name = normalise_username(username)
+    cid = campaign_state_id(campaign_id)
+    if payload is None:
+        conn.execute(
+            "DELETE FROM operator_transcripts WHERE username = ? AND campaign_id = ?",
+            (name, cid),
+        )
+        conn.commit()
+        return
+    body = clean_transcript(payload)
+    raw = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    blob = seal(raw)
+    conn.execute(
+        "INSERT INTO operator_transcripts (username, campaign_id, ciphertext, updated_at) "
+        "VALUES (?, ?, ?, ?) "
+        "ON CONFLICT(username, campaign_id) DO UPDATE SET ciphertext = excluded.ciphertext, "
+        "updated_at = excluded.updated_at",
+        (name, cid, blob, time.time()),
+    )
+    conn.commit()
+
+
+def get_transcript(conn: sqlite3.Connection, username: str,
+                   campaign_id: str) -> Optional[Dict[str, Any]]:
+    """The operator's transcript for one campaign, or None.
+
+    StateCorrupt means a row exists and did not open.
+    """
+    name = normalise_username(username)
+    cid = campaign_state_id(campaign_id)
+    row = conn.execute(
+        "SELECT ciphertext FROM operator_transcripts WHERE username = ? AND campaign_id = ?",
+        (name, cid),
+    ).fetchone()
+    blob = _blob(row)
+    if blob is None:
+        return None
+    try:
+        data = json.loads(open_sealed(blob).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise StateCorrupt("sealed transcript is not JSON") from exc
+    if not isinstance(data, dict):
+        raise StateCorrupt("sealed transcript is not an object")
+    return data
+
+
+def delete_transcript(conn: sqlite3.Connection, username: str, campaign_id: str) -> None:
+    set_transcript(conn, username, campaign_id, None)

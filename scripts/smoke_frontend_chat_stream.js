@@ -86,6 +86,77 @@ const URL_ = 'http://x/api/chat/completions';
 
 (async () => {
 
+  /* ── 0. model picker ────────────────────────────────────────────────── */
+  section('the model control is a select, not a suggestion list');
+  {
+    // Boot fills the select from DOMContentLoaded, which jsdom dispatches
+    // after the constructor returns. Poll the endpoint field boot writes
+    // first; asserting before that sees an empty <select>.
+    const bootDeadline = Date.now() + 1000;
+    while (Date.now() < bootDeadline) {
+      const ep = w.document.getElementById('llmEndpoint');
+      if (ep && ep.value) break;
+      await new Promise(r => setTimeout(r, 10));
+    }
+    const sel = w.document.getElementById('llmModel');
+    ok(sel && sel.tagName === 'SELECT', 'MODEL is a <select>', sel && sel.tagName);
+    ok(!w.document.getElementById('model-list'),
+       'the datalist that flickered inside the scrolling prompt panel is gone');
+    ok(sel && sel.options.length >= 2, 'the saved model and a custom entry are both listed',
+       sel && sel.options.length);
+    ok(sel && sel.value === 'Qwen/Qwen3.8-27B-FP8',
+       'the default model is selected', sel && sel.value);
+    const before = sel.value;
+    sel.value = '__custom__';
+    w.llmModelPicked();
+    const custom = w.document.getElementById('llmModelCustom');
+    ok(custom && custom.style.display !== 'none', 'choosing custom reveals a text field',
+       custom && custom.style.display);
+    custom.value = 'org/other-model';
+    w.llmModelCustomCommit();
+    ok(sel.value === 'org/other-model', 'a typed id becomes the selected model', sel.value);
+    ok(custom.style.display === 'none', 'the text field hides after commit', custom.style.display);
+    ok(w.localStorage.getItem('s.llmModel') === 'org/other-model',
+       'and it is what the next turn will send', w.localStorage.getItem('s.llmModel'));
+
+    // A <select> ignores a value that is not one of its options, and the
+    // custom commit above replaced those options. Put the retired default
+    // back the way boot does for a saved pin, then load a local-small
+    // catalogue. The id list is a script-level `let`, so this goes through
+    // fetchModels() — the same call the List models button makes — rather
+    // than assigning the list on window.
+    const retired = w.document.createElement('option');
+    retired.value = before;
+    sel.appendChild(retired);
+    sel.value = before;
+    w.localStorage.setItem('s.llmModel', before);
+    w.fetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ data: [
+        { id: 'Qwen/Qwen2.5-7B-Instruct', max_model_len: 8192 },
+        { id: 'spotter', max_model_len: 8192 },
+      ]}),
+    });
+    await w.fetchModels(true);
+    ok(sel.value === 'Qwen/Qwen2.5-7B-Instruct',
+       'an unsaved 27B pin yields the served 7B id after catalogue load', sel.value);
+    ok(w.localStorage.getItem('s.llmModel') === 'Qwen/Qwen2.5-7B-Instruct',
+       'and the dead pin is rewritten so the next sendChat uses the served id',
+       w.localStorage.getItem('s.llmModel'));
+
+    // Later turns address the compiled-in default. Load a catalogue that
+    // serves it so the select can hold that id again.
+    w.fetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ data: [{ id: before, max_model_len: 49152 }] }),
+    });
+    await w.fetchModels(true);
+    sel.value = before;
+    w.saveLlmCfg();
+  }
+
   /* ── 1. plain text stream ───────────────────────────────────────────── */
   section('a text answer is reassembled across chunk boundaries');
   {
@@ -335,6 +406,112 @@ const URL_ = 'http://x/api/chat/completions';
     /* Restore, so the default is what a fresh operator gets. */
     w.document.getElementById('llmThink').checked = true;
     w.saveLlmCfg();
+  }
+
+  /* ── 9. a repeating draft is cut after one copy ─────────────────────── */
+  section('a repeating draft is cut after one copy');
+  {
+    const unit = 'No outbound path exists for this account within four hops. ';
+    ok(w._repetitionCut('hello') < 0, 'short text is not a loop');
+    ok(w._repetitionCut(unit + unit) < 0, 'two copies are not yet a loop');
+    const cut = w._repetitionCut(unit + unit + unit);
+    ok(cut === unit.length, 'three copies keep the first', `${cut} vs ${unit.length}`);
+    const prose = 'The roster has fifteen people and two of them have no outbound path. '
+      + 'Ask for one of them if you want the dossier.';
+    ok(w._repetitionCut(prose) < 0, 'a normal sentence is not a loop', prose.length);
+
+    w.clearChat();
+    let reads = 0;
+    w.fetch = async (url, opt) => {
+      const u = String(url);
+      if (/\/api\/models/.test(u))
+        return { ok: true, status: 200, headers: { get: () => 'application/json' },
+                 json: async () => ({ data: [{ id: 'Qwen/Qwen3.8-27B-FP8', max_model_len: 32768 }] }) };
+      if (/chat\/completions/.test(u)) {
+        const body = JSON.parse(opt.body);
+        ok(body.max_tokens > 0 && body.max_tokens <= 2048,
+           'the round carries a token cap so a stuck draft cannot fill the window',
+           body.max_tokens);
+        return {
+          ok: true, status: 200,
+          headers: { get: (k) => (/^content-type$/i.test(k) ? 'text/event-stream' : null) },
+          body: {
+            getReader: () => ({
+              read: async () => {
+                if (opt.signal?.aborted) return { done: true, value: undefined };
+                reads++;
+                if (reads > 40) return { done: true, value: undefined };
+                const frame = `data: ${JSON.stringify(textFrame(unit))}\n\n`;
+                return { done: false, value: Buffer.from(frame) };
+              },
+            }),
+          },
+        };
+      }
+      return { ok: false, status: 404, headers: { get: () => 'application/json' },
+               json: async () => ({ detail: 'not mocked' }) };
+    };
+    w.document.getElementById('llmModel').value = 'Qwen/Qwen3.8-27B-FP8';
+    w.document.getElementById('chatInput').value = 'What paths does that account have?';
+    await w.sendChat();
+    const answer = [...w.document.querySelectorAll('#chat-msgs .cmsg-asst')].pop();
+    const text = answer ? answer.textContent : '';
+    const copies = text.split('No outbound path exists').length - 1;
+    ok(copies === 1, 'the streamed answer keeps one copy of the repeated sentence', copies);
+    ok(/stopped here/.test(text), 'and says the generation was stopped', text.slice(0, 180));
+    ok(reads < 10, 'the stream is aborted instead of reading the loop to the end', reads);
+  }
+
+  /* ── 10. identical tool calls are not run again ─────────────────────── */
+  section('identical tool calls are not run again');
+  {
+    w.clearChat();
+    let queries = 0, n = 0;
+    const bodies = [];
+    const call = (id) => ({ index: 0, id, type: 'function',
+      function: { name: 'get_attack_paths', arguments: '{"identifier":"acct-a"}' } });
+    w.fetch = async (url, opt) => {
+      const u = String(url);
+      if (/\/api\/models/.test(u))
+        return { ok: true, status: 200, headers: { get: () => 'application/json' },
+                 json: async () => ({ data: [{ id: 'Qwen/Qwen3.8-27B-FP8', max_model_len: 32768 }] }) };
+      if (/llm-query/.test(u)) {
+        queries++;
+        return { ok: true, status: 200, headers: { get: () => 'application/json' },
+                 json: async () => ({ type: 'get_attack_paths', paths: [], note: 'no path' }) };
+      }
+      if (/chat\/completions/.test(u)) {
+        n++;
+        bodies.push(JSON.parse(opt.body));
+        if (n === 1) return sse([
+          { choices: [{ delta: { tool_calls: [ { ...call('a'), index: 0 }, { ...call('b'), index: 1 } ] } }] },
+          { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+        ]);
+        if (n === 2) return sse([
+          { choices: [{ delta: { tool_calls: [ call('c') ] } }] },
+          { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+        ]);
+        return sse([
+          textFrame('acct-a has no outbound path.'),
+          { choices: [{ delta: {}, finish_reason: 'stop' }] },
+        ]);
+      }
+      return { ok: false, status: 404, headers: { get: () => 'application/json' },
+               json: async () => ({ detail: 'not mocked' }) };
+    };
+    w.document.getElementById('llmModel').value = 'Qwen/Qwen3.8-27B-FP8';
+    w.document.getElementById('chatInput').value = 'What paths does the office account have?';
+    await w.sendChat();
+    ok(queries === 1, 'three identical calls execute the graph query once', queries);
+    ok(n === 3, 'the repeat round forces one final answer', n);
+    ok(bodies[2] && !bodies[2].tools, 'that final pass sends no tools', !!bodies[2]?.tools);
+    const traces = [...w.document.querySelectorAll('#chat-msgs .cmsg-tool')]
+      .map(e => e.textContent);
+    ok(traces.some(t => /not run again/.test(t)),
+       'the operator sees that the repeat was not run', traces.join(' | ').slice(0, 200));
+    const answer = [...w.document.querySelectorAll('#chat-msgs .cmsg-asst')].pop();
+    ok(answer && /no outbound path/.test(answer.textContent),
+       'the turn ends with the answer', answer && answer.textContent.slice(0, 120));
   }
 
   console.log(`\n${failures ? 'FAILED' : 'PASSED'} — ${checks - failures}/${checks} checks`);

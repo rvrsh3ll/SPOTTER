@@ -8,7 +8,8 @@
 # file FIRST, and deliberately omits --project-directory.
 #
 # The n8n container joins the Flowsint Docker network so it can reach
-# flowsint-api directly at http://flowsint-api:5001 with no extra config.
+# Flowsint's API container (flowsint-api-prod, port 5001) directly with no extra
+# config. docker-compose.flowsint.yml also gives it the alias flowsint-api.
 # The network is declared `external` and owned by Flowsint's prod stack
 # (name: ${FLOWSINT_NETWORK}). Bring up the Flowsint stack (or include its
 # compose file in the same launch) first so the network already exists.
@@ -44,7 +45,11 @@ services:
       # SPOTTER_SCRIPTS_DIR, give it an absolute path or that trap comes back.
       - ${SPOTTER_SCRIPTS_DIR:-${SPOTTER_HOME}/scripts}:/data/scripts:ro
     environment:
-      # --- n8n auth ---
+      # --- n8n auth (legacy keys; ignored by n8n ≥1.0 / this image) ---
+      # n8n 1.0 removed HTTP basic auth and N8N_USER_MANAGEMENT_DISABLED. A fresh
+      # volume shows "Set up owner account" in the editor; complete that once.
+      # See INSTALL.md §6. These variables are kept so older docs/scripts that
+      # still reference N8N_USER / N8N_PASSWORD do not break compose parsing.
       N8N_BASIC_AUTH_ACTIVE: "true"
       N8N_BASIC_AUTH_USER: ${N8N_USER:-admin}
       N8N_BASIC_AUTH_PASSWORD: ${N8N_PASSWORD}
@@ -52,7 +57,11 @@ services:
       # Credential-encryption key pinned in .env (was only inside the volume's config).
       N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}
       # --- Flowsint ---
-      FLOWSINT_API_URL: ${FLOWSINT_API_URL:-http://flowsint-api:5001}
+      FLOWSINT_API_URL: ${FLOWSINT_API_URL:-http://flowsint-api-prod:5001}
+      SITE_CLONE_API_URL: ${SITE_CLONE_API_URL:-http://site-clone-api:7052}
+      SITE_CLONE_DATA: ${SITE_CLONE_DATA:-/data/clones}
+      EYEWITNESS_API_URL: ${EYEWITNESS_API_URL:-http://eyewitness-api:7053}
+      EYEWITNESS_DATA: ${EYEWITNESS_DATA:-/data/eyewitness}
       FLOWSINT_API_KEY: ${FLOWSINT_API_KEY}
       FLOWSINT_SKETCH_ID: ${FLOWSINT_SKETCH_ID}
       # --- Cobalt Strike ---
@@ -65,6 +74,13 @@ services:
       ADAPTIX_API_URL: ${ADAPTIX_API_URL:-}
       ADAPTIX_USERNAME: ${ADAPTIX_USERNAME:-}
       ADAPTIX_PASSWORD: ${ADAPTIX_PASSWORD:-}
+      # --- Tuoni C2 (workflow 31) ---
+      # Outbound poll to the Tuoni teamserver REST API (default port 8443).
+      # TUONI_API_URL has NO path prefix (unlike Adaptix): just scheme://host:port.
+      # Auth is HTTP Basic login -> Bearer accessToken; no static API token.
+      TUONI_API_URL: ${TUONI_API_URL:-}
+      TUONI_USERNAME: ${TUONI_USERNAME:-}
+      TUONI_PASSWORD: ${TUONI_PASSWORD:-}
       # --- Thresholds ---
       HIGH_VALUE_SCORE_THRESHOLD: ${HIGH_VALUE_SCORE_THRESHOLD:-15}
       # --- Attack path search bounds (workflow 04) and credential scan cap
@@ -93,6 +109,10 @@ services:
       # --- FOFA.io + Shodan (Domain Recon / workflow 13) ---
       FOFA_API_KEY: ${FOFA_API_KEY:-}
       SHODAN_API_KEY: ${SHODAN_API_KEY:-}
+      # --- Censys + BinaryEdge (optional, free-tier) ---
+      CENSYS_API_ID: ${CENSYS_API_ID:-}
+      CENSYS_API_SECRET: ${CENSYS_API_SECRET:-}
+      BINARYEDGE_API_KEY: ${BINARYEDGE_API_KEY:-}
       # --- Cloud storage exposure (Domain Recon / workflow 13) ---
       # GrayhatWarfare is the passive path; the rest bound the active list-check probe.
       # BUCKET_PROBE_MAX_CANDIDATES=0 leaves GrayhatWarfare on and disables probing.
@@ -108,6 +128,54 @@ services:
       THC_SUBDOMAIN_LIMIT: ${THC_SUBDOMAIN_LIMIT:-300}
       THC_RDNS_MAX_IPS: ${THC_RDNS_MAX_IPS:-8}
       THC_TIMEOUT: ${THC_TIMEOUT:-15}
+      SHODAN_BYPASS_PROXY: ${SHODAN_BYPASS_PROXY:-0}
+      FOFA_BYPASS_PROXY: ${FOFA_BYPASS_PROXY:-0}
+      # One bypass per third-party vendor (0 = honour the campaign proxy).
+      # The OSINT egress panel wins over these. Default 0.
+      FLARE_BYPASS_PROXY: ${FLARE_BYPASS_PROXY:-0}
+      CENSYS_BYPASS_PROXY: ${CENSYS_BYPASS_PROXY:-0}
+      BINARYEDGE_BYPASS_PROXY: ${BINARYEDGE_BYPASS_PROXY:-0}
+      GRAYHAT_BYPASS_PROXY: ${GRAYHAT_BYPASS_PROXY:-0}
+      BUCKET_PROBE_BYPASS_PROXY: ${BUCKET_PROBE_BYPASS_PROXY:-0}
+      THC_BYPASS_PROXY: ${THC_BYPASS_PROXY:-0}
+      IPINFO_BYPASS_PROXY: ${IPINFO_BYPASS_PROXY:-0}
+      RDAP_BYPASS_PROXY: ${RDAP_BYPASS_PROXY:-0}
+      CT_BYPASS_PROXY: ${CT_BYPASS_PROXY:-0}
+      HH_BYPASS_PROXY: ${HH_BYPASS_PROXY:-0}
+      TAVILY_BYPASS_PROXY: ${TAVILY_BYPASS_PROXY:-0}
+      SERP_BYPASS_PROXY: ${SERP_BYPASS_PROXY:-0}
+      EDGAR_BYPASS_PROXY: ${EDGAR_BYPASS_PROXY:-0}
+      LINKEDIN_BYPASS_PROXY: ${LINKEDIN_BYPASS_PROXY:-0}
+      MAIGRET_BYPASS_PROXY: ${MAIGRET_BYPASS_PROXY:-0}
+      NVD_BYPASS_PROXY: ${NVD_BYPASS_PROXY:-0}
+      MITRE_BYPASS_PROXY: ${MITRE_BYPASS_PROXY:-0}
+      RUS_CORP_BYPASS_PROXY: ${RUS_CORP_BYPASS_PROXY:-0}
+      RUS_LEAK_BYPASS_PROXY: ${RUS_LEAK_BYPASS_PROXY:-0}
+      TELEGRAM_BYPASS_PROXY: ${TELEGRAM_BYPASS_PROXY:-0}
+      # Third-party module switches (0 = skip that vendor). The Configuration
+      # panel group of the same name wins over these. EDGAR_ENABLED is below
+      # with the rest of the EDGAR block. Default 1.
+      FLARE_ENABLED: ${FLARE_ENABLED:-1}
+      SHODAN_ENABLED: ${SHODAN_ENABLED:-1}
+      FOFA_ENABLED: ${FOFA_ENABLED:-1}
+      CENSYS_ENABLED: ${CENSYS_ENABLED:-1}
+      BINARYEDGE_ENABLED: ${BINARYEDGE_ENABLED:-1}
+      GRAYHAT_ENABLED: ${GRAYHAT_ENABLED:-1}
+      BUCKET_PROBE_ENABLED: ${BUCKET_PROBE_ENABLED:-1}
+      THC_ENABLED: ${THC_ENABLED:-1}
+      IPINFO_ENABLED: ${IPINFO_ENABLED:-1}
+      RDAP_ENABLED: ${RDAP_ENABLED:-1}
+      CT_ENABLED: ${CT_ENABLED:-1}
+      HH_ENABLED: ${HH_ENABLED:-1}
+      TAVILY_ENABLED: ${TAVILY_ENABLED:-1}
+      SERP_ENABLED: ${SERP_ENABLED:-1}
+      LINKEDIN_ENABLED: ${LINKEDIN_ENABLED:-1}
+      MAIGRET_ENABLED: ${MAIGRET_ENABLED:-1}
+      NVD_ENABLED: ${NVD_ENABLED:-1}
+      MITRE_ENABLED: ${MITRE_ENABLED:-1}
+      RUS_CORP_ENABLED: ${RUS_CORP_ENABLED:-1}
+      RUS_LEAK_ENABLED: ${RUS_LEAK_ENABLED:-1}
+      TELEGRAM_ENABLED: ${TELEGRAM_ENABLED:-1}
       # --- Social enrichment ownership/orchestration ---
       # Default 'direct' works out of the box (WF03 calls the sidecars itself).
       # 'plugin' requires real SOCIAL_*_FLOW_ID values or WF03 is a silent no-op.
@@ -176,6 +244,7 @@ services:
       SITE_DELAY_MS: ${SITE_DELAY_MS:-500}
       SITE_MAX_BYTES_PER_PAGE: ${SITE_MAX_BYTES_PER_PAGE:-2097152}
       SITE_MAX_SECONDS: ${SITE_MAX_SECONDS:-180}
+      SITE_FETCH_PDF: ${SITE_FETCH_PDF:-0}
       SITE_TIMEOUT: ${SITE_TIMEOUT:-20}
       # One bounded request before the crawl commits its budget; 0 skips it.
       SITE_PREFLIGHT_TIMEOUT: ${SITE_PREFLIGHT_TIMEOUT:-10}
@@ -206,6 +275,16 @@ services:
       ORG_JOBS_MAX: ${ORG_JOBS_MAX:-60}
       # --- Titus credential scanner ---
       TITUS_API_URL: ${TITUS_API_URL:-http://titus-api:8051}
+      TRANSLATE_API_URL: ${TRANSLATE_API_URL:-http://translate-api:8052}
+      TRANSLATE_ENABLED: ${TRANSLATE_ENABLED:-1}
+      TRANSLATE_TARGET_LANG: ${TRANSLATE_TARGET_LANG:-en}
+      TRANSLATE_ON_INGEST: ${TRANSLATE_ON_INGEST:-1}
+      TRANSLATE_OCR_ENABLED: ${TRANSLATE_OCR_ENABLED:-1}
+      TRANSLATE_OCR_ON_INGEST: ${TRANSLATE_OCR_ON_INGEST:-0}
+      TRANSLATE_MAX_CHARS: ${TRANSLATE_MAX_CHARS:-4000}
+      TRANSLATE_MAX_CHUNKS: ${TRANSLATE_MAX_CHUNKS:-80}
+      TRANSLATE_TIMEOUT: ${TRANSLATE_TIMEOUT:-60}
+      TRANSLATE_OCR_MAX_PAGES: ${TRANSLATE_OCR_MAX_PAGES:-8}
       SPOTTER_CRED_ENRICHER_FLOW_ID: ${SPOTTER_CRED_ENRICHER_FLOW_ID}
       # --- Analysis LLM (via llm-gateway -> vLLM) ---
       # These fallbacks read qwen3:8b until 2026-08-14 while .env pinned a 27b model, so a
@@ -291,7 +370,7 @@ services:
       # /proc/<python-runner-pid>/environ instead. A module missing from the JSON is
       # blocked no matter what is listed here.
       N8N_RUNNERS_STDLIB_ALLOW: "*"
-      N8N_RUNNERS_EXTERNAL_ALLOW: "requests,urllib3,chardet,charset_normalizer,certifi,idna,cchardet,socks,sharphound_parser,pingcastle_parser,nessus_parser,nessus_context,flowsint_client,upload_router,llm_client,cobalt_normalizer,brc4_normalizer,adaptix_normalizer,c2_common,high_value_tech,asset_labels,asset_ownership,flare_client,spotter_campaign_acl,spotter_settings,spotter_notify,spotter_cache,analysis_history,cve_client,mitre_client,poc_client,rag_indexer,tech_context_engine,tech_enricher,hh_client,job_titles,serp_client,site_rag,edgar_client,employment_evidence,tavily_client,certcreep,individual_lookup"
+      N8N_RUNNERS_EXTERNAL_ALLOW: "requests,urllib3,chardet,charset_normalizer,certifi,idna,cchardet,socks,sharphound_parser,pingcastle_parser,nessus_parser,nessus_context,flowsint_client,upload_router,ingest_staging,llm_client,cobalt_normalizer,brc4_normalizer,adaptix_normalizer,tuoni_normalizer,c2_common,high_value_tech,asset_labels,asset_ownership,flare_client,spotter_campaign_acl,spotter_settings,spotter_notify,spotter_cache,spotter_proxy,analysis_history,cve_client,mitre_client,poc_client,rag_indexer,tech_context_engine,tech_enricher,hh_client,job_titles,serp_client,site_rag,edgar_client,employment_evidence,tavily_client,certcreep,individual_lookup,site_clone_ingest,site_clone_analyze,site_clone,spotter_translate"
       N8N_WEBHOOK_BASE_URL: http://n8n:5678
       # Must match the n8n service block above — the code nodes that call the Analysis LLM
       # run HERE, in the runner, so a value set only on n8n has no effect on WF10/WF12.
@@ -304,7 +383,20 @@ services:
       SPOTTER_LLM_BACKEND: ${SPOTTER_LLM_BACKEND:-vllm}
       VLLM_EMBEDDING_MODE: ${VLLM_EMBEDDING_MODE:-tfidf}
       N8N_BLOCK_RUNNER_ENV_ACCESS: "false"
-      FLOWSINT_API_URL: ${FLOWSINT_API_URL:-http://flowsint-api:5001}
+      # ── Outbound proxy (Infrastructure tab / container-level default) ──────
+      # SPOTTER_PROXY_URL is the container-level default proxy. The per-campaign
+      # envelope from the Infrastructure tab takes priority when present.
+      # HTTP_PROXY/HTTPS_PROXY catch any code that uses requests with trust_env=True.
+      # NO_PROXY keeps internal Docker network traffic direct (no proxy for services).
+      SPOTTER_PROXY_URL: ${SPOTTER_PROXY_URL:-}
+      HTTP_PROXY: ${SPOTTER_PROXY_URL:-}
+      HTTPS_PROXY: ${SPOTTER_PROXY_URL:-}
+      NO_PROXY: "site-clone-api,eyewitness-api,flowsint-api,flowsint-api-prod,flowsint-neo4j-prod,vllm,llm-gateway,maigret-api,linkedin-api,ssh-tunnel-api,spotter-auth,n8n,spotter-ui,spotter-caddy,titus-api,translate-api,127.0.0.1,localhost,.flowsint_net"
+      FLOWSINT_API_URL: ${FLOWSINT_API_URL:-http://flowsint-api-prod:5001}
+      SITE_CLONE_API_URL: ${SITE_CLONE_API_URL:-http://site-clone-api:7052}
+      SITE_CLONE_DATA: ${SITE_CLONE_DATA:-/data/clones}
+      EYEWITNESS_API_URL: ${EYEWITNESS_API_URL:-http://eyewitness-api:7053}
+      EYEWITNESS_DATA: ${EYEWITNESS_DATA:-/data/eyewitness}
       FLOWSINT_API_KEY: ${FLOWSINT_API_KEY}
       FLOWSINT_SKETCH_ID: ${FLOWSINT_SKETCH_ID}
       NEO4J_HTTP_URL: ${NEO4J_HTTP_URL:-http://flowsint-neo4j-prod:7474}
@@ -317,10 +409,23 @@ services:
       ADAPTIX_API_URL: ${ADAPTIX_API_URL:-}
       ADAPTIX_USERNAME: ${ADAPTIX_USERNAME:-}
       ADAPTIX_PASSWORD: ${ADAPTIX_PASSWORD:-}
+      # Workflow 31's Code nodes also run HERE -- same dual-injection rule as WF28.
+      TUONI_API_URL: ${TUONI_API_URL:-}
+      TUONI_USERNAME: ${TUONI_USERNAME:-}
+      TUONI_PASSWORD: ${TUONI_PASSWORD:-}
       FLARE_API_KEY: ${FLARE_API_KEY}
       FLARE_TENANT_ID: ${FLARE_TENANT_ID:-}
       FOFA_API_KEY: ${FOFA_API_KEY:-}
+      # Workflow 35's Code node runs HERE. A key set only on the n8n service
+      # never reaches the runner, and the collector then reports it as unset.
+      ZOOMEYE_API_KEY: ${ZOOMEYE_API_KEY:-}
+      CNBIZAPI_KEY: ${CNBIZAPI_KEY:-}
+      TIANYANCHA_API_KEY: ${TIANYANCHA_API_KEY:-}
+      ZHIPIN_COOKIE: ${ZHIPIN_COOKIE:-}
       SHODAN_API_KEY: ${SHODAN_API_KEY:-}
+      CENSYS_API_ID: ${CENSYS_API_ID:-}
+      CENSYS_API_SECRET: ${CENSYS_API_SECRET:-}
+      BINARYEDGE_API_KEY: ${BINARYEDGE_API_KEY:-}
       # Workflow 13's Code node runs HERE, in the runners container -- these must be
       # duplicated from the n8n service above or the bucket probe reads its defaults.
       GRAYHATWARFARE_API_KEY: ${GRAYHATWARFARE_API_KEY:-}
@@ -335,6 +440,54 @@ services:
       THC_SUBDOMAIN_LIMIT: ${THC_SUBDOMAIN_LIMIT:-300}
       THC_RDNS_MAX_IPS: ${THC_RDNS_MAX_IPS:-8}
       THC_TIMEOUT: ${THC_TIMEOUT:-15}
+      SHODAN_BYPASS_PROXY: ${SHODAN_BYPASS_PROXY:-0}
+      FOFA_BYPASS_PROXY: ${FOFA_BYPASS_PROXY:-0}
+      # One bypass per third-party vendor (0 = honour the campaign proxy).
+      # The OSINT egress panel wins over these. Default 0.
+      FLARE_BYPASS_PROXY: ${FLARE_BYPASS_PROXY:-0}
+      CENSYS_BYPASS_PROXY: ${CENSYS_BYPASS_PROXY:-0}
+      BINARYEDGE_BYPASS_PROXY: ${BINARYEDGE_BYPASS_PROXY:-0}
+      GRAYHAT_BYPASS_PROXY: ${GRAYHAT_BYPASS_PROXY:-0}
+      BUCKET_PROBE_BYPASS_PROXY: ${BUCKET_PROBE_BYPASS_PROXY:-0}
+      THC_BYPASS_PROXY: ${THC_BYPASS_PROXY:-0}
+      IPINFO_BYPASS_PROXY: ${IPINFO_BYPASS_PROXY:-0}
+      RDAP_BYPASS_PROXY: ${RDAP_BYPASS_PROXY:-0}
+      CT_BYPASS_PROXY: ${CT_BYPASS_PROXY:-0}
+      HH_BYPASS_PROXY: ${HH_BYPASS_PROXY:-0}
+      TAVILY_BYPASS_PROXY: ${TAVILY_BYPASS_PROXY:-0}
+      SERP_BYPASS_PROXY: ${SERP_BYPASS_PROXY:-0}
+      EDGAR_BYPASS_PROXY: ${EDGAR_BYPASS_PROXY:-0}
+      LINKEDIN_BYPASS_PROXY: ${LINKEDIN_BYPASS_PROXY:-0}
+      MAIGRET_BYPASS_PROXY: ${MAIGRET_BYPASS_PROXY:-0}
+      NVD_BYPASS_PROXY: ${NVD_BYPASS_PROXY:-0}
+      MITRE_BYPASS_PROXY: ${MITRE_BYPASS_PROXY:-0}
+      RUS_CORP_BYPASS_PROXY: ${RUS_CORP_BYPASS_PROXY:-0}
+      RUS_LEAK_BYPASS_PROXY: ${RUS_LEAK_BYPASS_PROXY:-0}
+      TELEGRAM_BYPASS_PROXY: ${TELEGRAM_BYPASS_PROXY:-0}
+      # Third-party module switches (0 = skip that vendor). The Configuration
+      # panel group of the same name wins over these. EDGAR_ENABLED is below
+      # with the rest of the EDGAR block. Default 1.
+      FLARE_ENABLED: ${FLARE_ENABLED:-1}
+      SHODAN_ENABLED: ${SHODAN_ENABLED:-1}
+      FOFA_ENABLED: ${FOFA_ENABLED:-1}
+      CENSYS_ENABLED: ${CENSYS_ENABLED:-1}
+      BINARYEDGE_ENABLED: ${BINARYEDGE_ENABLED:-1}
+      GRAYHAT_ENABLED: ${GRAYHAT_ENABLED:-1}
+      BUCKET_PROBE_ENABLED: ${BUCKET_PROBE_ENABLED:-1}
+      THC_ENABLED: ${THC_ENABLED:-1}
+      IPINFO_ENABLED: ${IPINFO_ENABLED:-1}
+      RDAP_ENABLED: ${RDAP_ENABLED:-1}
+      CT_ENABLED: ${CT_ENABLED:-1}
+      HH_ENABLED: ${HH_ENABLED:-1}
+      TAVILY_ENABLED: ${TAVILY_ENABLED:-1}
+      SERP_ENABLED: ${SERP_ENABLED:-1}
+      LINKEDIN_ENABLED: ${LINKEDIN_ENABLED:-1}
+      MAIGRET_ENABLED: ${MAIGRET_ENABLED:-1}
+      NVD_ENABLED: ${NVD_ENABLED:-1}
+      MITRE_ENABLED: ${MITRE_ENABLED:-1}
+      RUS_CORP_ENABLED: ${RUS_CORP_ENABLED:-1}
+      RUS_LEAK_ENABLED: ${RUS_LEAK_ENABLED:-1}
+      TELEGRAM_ENABLED: ${TELEGRAM_ENABLED:-1}
       # Workflow 04's "Score Attack Paths" and workflow 21's "Normalise Badger
       # Webhook" also run HERE, so these runtime values must be duplicated from
       # the n8n service above -- setting them only there cannot reach a code node.
@@ -355,6 +508,16 @@ services:
       SOCIAL_MAIGRET_FLOW_ID: ${SOCIAL_MAIGRET_FLOW_ID:-}
       SOCIAL_LINKEDIN_FLOW_ID: ${SOCIAL_LINKEDIN_FLOW_ID:-}
       TITUS_API_URL: ${TITUS_API_URL:-http://titus-api:8051}
+      TRANSLATE_API_URL: ${TRANSLATE_API_URL:-http://translate-api:8052}
+      TRANSLATE_ENABLED: ${TRANSLATE_ENABLED:-1}
+      TRANSLATE_TARGET_LANG: ${TRANSLATE_TARGET_LANG:-en}
+      TRANSLATE_ON_INGEST: ${TRANSLATE_ON_INGEST:-1}
+      TRANSLATE_OCR_ENABLED: ${TRANSLATE_OCR_ENABLED:-1}
+      TRANSLATE_OCR_ON_INGEST: ${TRANSLATE_OCR_ON_INGEST:-0}
+      TRANSLATE_MAX_CHARS: ${TRANSLATE_MAX_CHARS:-4000}
+      TRANSLATE_MAX_CHUNKS: ${TRANSLATE_MAX_CHUNKS:-80}
+      TRANSLATE_TIMEOUT: ${TRANSLATE_TIMEOUT:-60}
+      TRANSLATE_OCR_MAX_PAGES: ${TRANSLATE_OCR_MAX_PAGES:-8}
       SPOTTER_CRED_ENRICHER_FLOW_ID: ${SPOTTER_CRED_ENRICHER_FLOW_ID}
       # Domain-breach export caps for WF13's Flare.io path. These are also
       # runtime-tunable from the Configuration panel through spotter_settings.
@@ -426,6 +589,7 @@ services:
       SITE_DELAY_MS: ${SITE_DELAY_MS:-500}
       SITE_MAX_BYTES_PER_PAGE: ${SITE_MAX_BYTES_PER_PAGE:-2097152}
       SITE_MAX_SECONDS: ${SITE_MAX_SECONDS:-180}
+      SITE_FETCH_PDF: ${SITE_FETCH_PDF:-0}
       SITE_TIMEOUT: ${SITE_TIMEOUT:-20}
       # One bounded request before the crawl commits its budget; 0 skips it.
       SITE_PREFLIGHT_TIMEOUT: ${SITE_PREFLIGHT_TIMEOUT:-10}
@@ -483,6 +647,23 @@ services:
       # `allowed-env` in n8n-task-runners.json or the code node silently sees the
       # module default (3) instead of this value.
       SPOTTER_MAX_CAMPAIGNS_PER_USER: ${SPOTTER_MAX_CAMPAIGNS_PER_USER:-3}
+      # Russian OSINT (WF30 corporate, WF13 leak/phone), Telegram OSINT
+      # (WF03/WF13) and identity-store budget knobs. Configuration-panel keys
+      # in spotter_settings.SETTINGS_SPEC; defaults mirror the spec and
+      # .env.example. Each name must ALSO be in the python runner's
+      # `allowed-env` in n8n-task-runners.json or a .env pin is silently inert.
+      RUS_CORP_MAX_REQUESTS: ${RUS_CORP_MAX_REQUESTS:-30}
+      RUS_CORP_TIMEOUT: ${RUS_CORP_TIMEOUT:-20}
+      RUS_CORP_MAX_SECONDS: ${RUS_CORP_MAX_SECONDS:-120}
+      RUS_LEAK_MAX_RESULTS: ${RUS_LEAK_MAX_RESULTS:-50}
+      RUS_LEAK_TIMEOUT: ${RUS_LEAK_TIMEOUT:-20}
+      PHONE_LOOKUP_MAX: ${PHONE_LOOKUP_MAX:-10}
+      PHONE_LOOKUP_TIMEOUT: ${PHONE_LOOKUP_TIMEOUT:-10}
+      TELEGRAM_OSINT_MAX_QUERIES: ${TELEGRAM_OSINT_MAX_QUERIES:-15}
+      TELEGRAM_OSINT_MAX_WAIT: ${TELEGRAM_OSINT_MAX_WAIT:-60}
+      TELEGRAM_OSINT_POLL_TIMEOUT: ${TELEGRAM_OSINT_POLL_TIMEOUT:-15}
+      IDENTITY_AUTO_ROTATE_DAYS: ${IDENTITY_AUTO_ROTATE_DAYS:-7}
+      IDENTITY_MAX_ACTIVE: ${IDENTITY_MAX_ACTIVE:-10}
       # --- Technology context: CVE (NVD) + MITRE ATT&CK + PoC-in-GitHub ---
       # WF14's enricher code node runs HERE, so this is the copy that decides
       # where cve_cache.db, the ATT&CK STIX bundle, the RAG index and the
@@ -549,11 +730,22 @@ services:
       # invocation the Flowsint checkout, i.e. one dir too high. Any override of
       # SPOTTER_CACHE_HOST_DIR must be absolute.
       - ${SPOTTER_CACHE_HOST_DIR:-${SPOTTER_HOME}/.spotter-cache}:/data/spotter-cache
+      # Read-only: WF32 indexes a finished Site Clone tree (mirror/ + deobf/)
+      # into the Prompt-tab company-site RAG collection that lives on the
+      # cache volume above. Same host path as site-clone-api's /data/clones
+      # (docker-compose.flowsint.yml). The runner never writes here.
+      # Absolute override only (SITE_CLONE_HOST_DIR).
+      - ${SITE_CLONE_HOST_DIR:-${SPOTTER_HOME}/data/clones}:/data/clones:ro
+      # Read-only: WF36 imports a finished EyeWitness directory (Requests.csv +
+      # screens/) into the campaign sketch. Same host path as eyewitness-api.
+      # Absolute override only (EYEWITNESS_HOST_DIR).
+      - ${EYEWITNESS_HOST_DIR:-${SPOTTER_HOME}/data/eyewitness}:/data/eyewitness:ro
       # Read-WRITE: WF06's "Parse EyeWitness" node copies web screenshots here, in a
       # per-campaign subdir (/data/screenshots/<sketch_id>/). An ABSOLUTE host path,
       # not "../screenshots" — this container and spotter-ui (docker-compose.frontend.yml)
       # must mount the SAME directory: the runner writes it, spotter-ui serves it
-      # auth-gated at /screenshots/. It must be writable by uid 1000 (the runner uid);
+      # auth-gated at /screenshots/. It must be writable by uid 1000 (the runner uid)
+      # and mode 0755 so nginx (uid 101) can read the PNGs;
       # create it as `mkdir -p "$SPOTTER_HOME/screenshots" && chown 1000 …` before
       # first ingest, or the copy fails and only metadata lands. The bootstrap does
       # this for you.

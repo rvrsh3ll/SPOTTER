@@ -5,7 +5,7 @@ WORKDIR /app
 RUN pip install --no-cache-dir \
     flask==3.0.3 \
     gunicorn==22.0.0 \
-    requests==2.32.3 \
+    "requests[socks]==2.32.3" \
     beautifulsoup4==4.12.3 \
     lxml==5.2.2
 

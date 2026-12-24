@@ -158,6 +158,66 @@ setTimeout(() => {
   ok(/DOE, JOHN/.test(d.getElementById('ddm-body').textContent || ''), 'host modal renders its session user');
   w.closeDeviceDossier();
 
+  section('pinned controls');
+  const pin = d.getElementById('tgt-pin');
+  const css = fs.readFileSync(INDEX, 'utf8');
+  ok(!!pin && pin.contains(d.getElementById('tgt-search')), 'the search box sits in the pinned header');
+  ok(!!pin && pin.contains(d.getElementById('targets-exp-btn')), 'the export menu sits in the pinned header');
+  ok(!!pin && pin.contains(d.getElementById('act-btn')), 'the Action menu sits in the pinned header');
+  ok(!!pin && !d.getElementById('tres').contains(d.getElementById('act-btn')),
+     'the Action menu is outside the scrolling roster');
+  ok(/#pnl-targets \.tgt-pin\s*\{[^}]*position:\s*sticky/.test(css),
+     'the Targets header is position sticky');
+  w.setTargetsView('individuals');
+  ok(pin.contains(d.getElementById('act-btn')) && /Enrich with Flare/.test((d.getElementById('act-menu') || {}).textContent || ''),
+     'the People Action menu stays in the pin');
+  ok(pin.contains(d.getElementById('path-between-btn')), 'Path between stays in the pin');
+  w.setTargetsView('assets');
+  ok(pin.contains(d.getElementById('act-btn')) && /EyeWitness in Active/.test((d.getElementById('act-menu') || {}).textContent || ''),
+     'the Assets Action menu stays in the pin');
+
+  /* ── 6. FOFA host facts the card shows also land on that asset ─────────── */
+  section('FOFA host facts on the matching asset');
+  w.localStorage.setItem('s.activeCamp', JSON.stringify({ id: 'camp-1', objectives: {} }));
+  w.localStorage.setItem('s.domainRecon', JSON.stringify([{
+    id: 'r1', campaignId: 'camp-1', domain: 'example.com',
+    fofa_results: [
+      { host: 'dc01.example.com', ip: '10.0.0.1', port: '443', protocol: 'https',
+        server: 'nginx', title: 'Intranet', os: 'Linux', country: 'DE', city: 'Berlin',
+        link: 'https://dc01.example.com' },
+      { host: 'vpn.example.com', ip: '203.0.113.50', port: '8443', protocol: 'https',
+        server: 'OpenVPN', title: 'VPN', os: 'linux', country: 'US', city: 'Ashburn', link: '' },
+    ],
+  }]));
+  w.renderTargetsView();
+  const trs2 = [...d.querySelectorAll('#tres tbody tr')];
+  const byName2 = Object.fromEntries(trs2.map(tr => {
+    const cb = tr.querySelector('.trow-cb');
+    return [cb ? cb.dataset.label : '', tr];
+  }));
+  const dcDetail2 = (byName2['DC01'].children[4].textContent || '');
+  const dcPorts2 = (byName2['DC01'].children[5].textContent || '').trim();
+  ok(/nginx/.test(dcDetail2) && /Intranet/.test(dcDetail2) && /Berlin/.test(dcDetail2),
+     'a HOST row shows the FOFA banner, title and location', dcDetail2);
+  ok(dcPorts2 === '1', 'a HOST with no scanned ports shows the FOFA port count', dcPorts2);
+  const vpnDetail = (byName2['vpn.example.com'].children[4].textContent || '');
+  const vpnPorts = (byName2['vpn.example.com'].children[5].textContent || '').trim();
+  ok(/OpenVPN/.test(vpnDetail) && /VPN/.test(vpnDetail),
+     'a subdomain row shows the FOFA server and title', vpnDetail);
+  ok(vpnPorts === '1', 'a subdomain row shows the FOFA port count', vpnPorts);
+  const ipPorts = (byName2['10.0.0.5'].children[5].textContent || '').trim();
+  ok(ipPorts === '3', 'an unrelated host keeps its own port count', ipPorts);
+  w.openDeviceDossierFromTargets('DC01');
+  const fofaBody = d.getElementById('ddm-body').textContent || '';
+  ok(/FOFA/.test(fofaBody) && /Intranet/.test(fofaBody) && /10\.0\.0\.1:443/.test(fofaBody),
+     'the host dossier lists the FOFA host, port and title', fofaBody.slice(0, 500));
+  w.closeDeviceDossier();
+  w.openAssetDetail('s1');
+  const subBody = d.getElementById('ddm-body').textContent || '';
+  ok(/FOFA/.test(subBody) && /OpenVPN/.test(subBody) && /Ashburn/.test(subBody),
+     'the subdomain detail lists the same FOFA facts as the card', subBody.slice(0, 400));
+  w.closeDeviceDossier();
+
   console.log(`\n${failures ? 'FAIL' : 'PASS'} — ${checks - failures}/${checks} checks passed`);
   process.exit(failures ? 1 : 0);
 }, 200);

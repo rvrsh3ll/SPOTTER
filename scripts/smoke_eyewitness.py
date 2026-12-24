@@ -17,6 +17,7 @@ Runs fully offline — no Neo4j, no n8n. Exit non-zero on any failed assertion.
 
 import io
 import os
+import subprocess
 import sys
 import tempfile
 import zipfile
@@ -105,6 +106,7 @@ def main() -> int:
           "is_eyewitness_zip rejects a bare CSV (not a zip)")
 
     with tempfile.TemporaryDirectory() as tmp:
+        os.chmod(tmp, 0o770)
         res = ew.parse_bytes(data, sketch_id="sk-test", screenshots_dir=tmp)
         websites = [n for n in res.nodes if n["entity_type"] == "Website"]
         ips = [n for n in res.nodes if n["entity_type"] == "IP"]
@@ -128,6 +130,10 @@ def main() -> int:
         # The PNG was actually written to disk.
         disk = os.path.join(tmp, "sk-test", os.path.basename(shot_rel))
         check(os.path.isfile(disk), "screenshot PNG written to the served dir")
+        check(os.stat(tmp).st_mode & 0o001,
+              "a 0770 screenshots root is made traversable for nginx")
+        check(os.stat(disk).st_mode & 0o004,
+              "the copied PNG is readable by nginx")
 
         ml_row = by_url.get("http://10.0.0.9/", {})
         check("cred one" in ml_row.get("default_creds", "")
@@ -160,6 +166,17 @@ def main() -> int:
           check(bool(old_row.get("screenshot_url")), "old header: screenshot_url set")
           check(any(e["label"] == "RESOLVES_TO" for e in old_res.edges),
               "old header: synthesized website resolves to Domain-as-IP anchor")
+
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ingest_eyewitness.py")
+    proc = subprocess.run(["sh", script, "rustecdrone.ru"], capture_output=True, text=True)
+    blob = (proc.stdout or "") + (proc.stderr or "")
+    noisy = "command not found" in blob or "No such file" in blob
+    check(proc.returncode != 0 and "does not scan a domain" in blob and not noisy,
+          "sh ingest_eyewitness.py <domain> refuses the domain instead of executing the docstring"
+          + ("" if not noisy and "does not scan a domain" in blob else " :: " + blob[:400].replace("\n", " | ")))
+    help_proc = subprocess.run([sys.executable, script, "--help"], capture_output=True, text=True)
+    check(help_proc.returncode == 0 and "Requests.csv" in (help_proc.stdout or ""),
+          "--help still prints the usage notes")
 
     print()
     print("SMOKE " + ("OK" if ok else "FAILED"))

@@ -41,6 +41,7 @@ Usage:
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -201,8 +202,23 @@ def test_scoring():
     check("the homepage earns a slot", score_url("https://sample.test/") > 0)
     check("wp-admin is excluded", score_url("https://sample.test/wp-admin/") == -1)
     check("an image is excluded", score_url("https://sample.test/logo.png") == -1)
+    check("a pdf is excluded by default",
+          score_url("https://sample.test/brochure.pdf") == -1)
     check("a dated archive path is penalised",
           score_url("https://sample.test/blog/2019/some-old-post/") < 0)
+    prev_pdf = os.environ.get("SITE_FETCH_PDF")
+    os.environ["SITE_FETCH_PDF"] = "1"
+    try:
+        check("a pdf is fetchable when SITE_FETCH_PDF=1",
+              score_url("https://sample.test/brochure.pdf") == 3,
+              str(score_url("https://sample.test/brochure.pdf")))
+        check("an image is still excluded with PDF fetch on",
+              score_url("https://sample.test/logo.png") == -1)
+    finally:
+        if prev_pdf is None:
+            os.environ.pop("SITE_FETCH_PDF", None)
+        else:
+            os.environ["SITE_FETCH_PDF"] = prev_pdf
 
 
 def test_discovery_and_crawl():
@@ -258,6 +274,14 @@ def test_extraction():
 
     who = extract_page(PAGES["https://sample.test/our-team/"])
     check("body text retained", "Chief Technology Officer" in who["text"], who["text"][:90])
+    commented = extract_page(
+        "<!-- deploy key lives in vault --><html><p>Hello</p>"
+        "<!-- Added by HTTrack --><!-- Mirrored from https://sample.test/ by HTTrack Website Copier --></html>"
+    )
+    check("an HTML comment is kept in page text", "deploy key lives in vault" in commented["text"],
+          commented["text"][:200])
+    check("HTTrack comments stay out of page text", "httrack" not in commented["text"].lower(),
+          commented["text"][:200])
 
 
 def test_chunking():
@@ -903,6 +927,62 @@ class _NullIndexer:
         return len(docs)
 
 
+def test_bilingual_index():
+    section("Cyrillic chunks index as English and keep the original")
+    import spotter_translate as st
+    real = st.translate_text
+
+    def fake_tr(text, **kwargs):
+        blob = text or ""
+        if "Джейн" in blob or "техническ" in blob:
+            return {
+                "source_lang": "ru", "target_lang": "en", "original": blob,
+                "translated": "Jane Roe is the Chief Technology Officer of Sample.",
+                "skipped": "", "error": "",
+            }
+        return real(text, **kwargs)
+
+    st.translate_text = fake_tr
+    prev_on = os.environ.get("TRANSLATE_ON_INGEST")
+    os.environ["TRANSLATE_ENABLED"] = "1"
+    os.environ["TRANSLATE_ON_INGEST"] = "1"
+    os.environ["TRANSLATE_TARGET_LANG"] = "en"
+    try:
+        pages = [{
+            "url": "https://sample.test/o-kompanii/",
+            "title": "О компании",
+            "text": "Джейн Роу является техническим директором компании Sample.",
+            "kind": "html",
+        }]
+        docs, n = site_rag._docs_from_pages(
+            pages, sketch_id="sk-ru", crawled_at="t")
+        check("a Cyrillic chunk was translated", n >= 1, str(n))
+        check("index text is English",
+              any("Chief Technology Officer" in (d.get("text") or "") for d in docs),
+              str([d.get("text", "")[:80] for d in docs]))
+        check("original is kept in metadata",
+              any("Джейн" in ((d.get("metadata") or {}).get("original") or "")
+                  for d in docs))
+        ix = RAGIndexer()
+        col = site_rag.collection_name("sk-ru")
+        ix.reset_collection(col)
+        ix.index_documents(col, docs)
+        hits = site_rag.ask_site("chief technology officer", "sk-ru",
+                                 n_results=3, indexer=ix)
+        check("English query retrieves the translated chunk",
+              any("Chief Technology Officer" in (h.get("text") or "") for h in hits),
+              str([h.get("text", "")[:60] for h in hits]))
+        check("hit carries the original alongside",
+              any("Джейн" in (h.get("original") or "") for h in hits),
+              str(hits[:1]))
+    finally:
+        st.translate_text = real
+        if prev_on is None:
+            os.environ.pop("TRANSLATE_ON_INGEST", None)
+        else:
+            os.environ["TRANSLATE_ON_INGEST"] = prev_on
+
+
 def test_builtin_backend_is_unchanged():
     section("the default backend does not touch Tavily")
     seen = []
@@ -918,6 +998,136 @@ def test_builtin_backend_is_unchanged():
         tavily_client.requests.post = real
         if prev is not None:
             os.environ["SITE_TAVILY"] = prev
+
+
+def test_offline_clone_index():
+    section("offline Site Clone → Prompt corpus")
+    fix = Path(__file__).resolve().parent / "fixtures" / "site_clone"
+    check("clone fixture is present", (fix / "index.html").is_file())
+
+    check("clone URL helper maps host/index.html to the site root",
+          site_rag.clone_file_url("example.com/index.html", "https://example.com/")
+          == "https://example.com/")
+    check("clone URL helper keeps a nested page",
+          site_rag.clone_file_url("example.com/docs/notes.txt", "https://example.com/")
+          == "https://example.com/docs/notes.txt")
+    check("deobf sourcemaps/ prefix is stripped from the URL",
+          site_rag.clone_file_url("sourcemaps/js/hidden.js", "https://example.com/",
+                                  from_deobf=True)
+          == "https://example.com/js/hidden.js")
+
+    job = Path(tempfile.mkdtemp(prefix="spotter-clone-rag-"))
+    try:
+        shutil.copytree(fix, job / "mirror" / "example.com")
+        harvested = site_rag.pages_from_clone_tree(job, start_url="https://example.com/")
+        kinds = {p["kind"] for p in harvested["pages"]}
+        urls = {p["url"] for p in harvested["pages"]}
+        check("harvests HTML, text and raw JS from the mirror",
+              kinds == {"html", "text", "js"}, str(kinds))
+        check("reconstructs the start URL for index.html",
+              "https://example.com/" in urls, str(urls))
+        check("skips images and sourcemaps",
+              not any(p["source_path"].endswith(("pixel.jpg", "packed.js.map"))
+                      for p in harvested["pages"]))
+        check("does not contact the network (pages came from the tree)",
+              harvested["files_considered"] >= 4 and not harvested["errors"],
+              str(harvested))
+
+        # Caps
+        capped = site_rag.pages_from_clone_tree(job, start_url="https://example.com/",
+                                                max_files=1)
+        check("max_files cap truncates the harvest",
+              len(capped["pages"]) == 1 and capped["truncated"] is True,
+              str((len(capped["pages"]), capped["truncated"])))
+
+        # Recovered JS is preferred over packed originals.
+        deobf_js = job / "deobf" / "js" / "recovered.js"
+        deobf_js.parent.mkdir(parents=True)
+        deobf_js.write_text("const role = 'Chief Privacy Officer of Recovered Corp';\n")
+        hidden = job / "deobf" / "sourcemaps" / "js" / "hidden.js"
+        hidden.parent.mkdir(parents=True)
+        hidden.write_text("const email = 'secret@ops.example.com';\n")
+        (job / "deobf" / "manifest.json").write_text("{}")
+        harvested2 = site_rag.pages_from_clone_tree(job, start_url="https://example.com/")
+        js_pages = [p for p in harvested2["pages"] if p["kind"] == "js"]
+        check("prefers deobf JavaScript when it exists",
+              harvested2["used_deobf_js"] is True
+              and all(p["from_deobf"] for p in js_pages)
+              and not any(Path(p["source_path"]).name == "packed.js" for p in js_pages),
+              str([(p["source_path"], p["from_deobf"]) for p in js_pages]))
+        check("recovered sourcemap source is harvested",
+              any("secret@ops.example.com" in p["text"] for p in js_pages))
+
+        ocr_txt = job / "ocr" / "example.com" / "images" / "ocr_contact.png.txt"
+        ocr_txt.parent.mkdir(parents=True)
+        ocr_txt.write_text("Email: ocr-findme@example.com\n")
+        harvested3 = site_rag.pages_from_clone_tree(job, start_url="https://example.com/")
+        ocr_pages = [p for p in harvested3["pages"] if p.get("from_ocr")]
+        check("harvests OCR text from ocr/",
+              ocr_pages and any("ocr-findme@example.com" in p["text"] for p in ocr_pages)
+              and all(p["source_path"].startswith("ocr/") for p in ocr_pages)
+              and any(p["url"].endswith("/images/ocr_contact.png") for p in ocr_pages),
+              str([(p.get("source_path"), p.get("url")) for p in ocr_pages]))
+
+        ix = RAGIndexer()
+        missing = site_rag.index_offline_tree(job, sketch_id="", start_url="https://example.com/")
+        check("refuses to index without a sketch_id",
+              missing["ok"] is False and "sketch_id" in " ".join(missing["errors"]),
+              str(missing))
+
+        result = site_rag.index_offline_tree(
+            job, sketch_id="sk-clone-smoke", start_url="https://example.com/",
+            job_id="sc-1", indexer=ix,
+        )
+        check("indexes the offline tree into the per-campaign collection",
+              result["ok"] is True and result["chunks_indexed"] > 0
+              and result["collection"] == "company_site__sk-clone-smoke",
+              str(result))
+        hits = site_rag.ask_site("Chief Privacy Officer", "sk-clone-smoke",
+                                 n_results=5, indexer=ix)
+        check("Prompt-style retrieval finds recovered JS text",
+              any("Privacy Officer" in h["text"] for h in hits),
+              str([h["text"][:80] for h in hits]))
+        check("every retrieved passage still carries a citation URL",
+              bool(hits) and all(h.get("url") for h in hits), str(hits[:1]))
+        check("another campaign does not see this clone",
+              site_rag.ask_site("Privacy Officer", "sk-OTHER", indexer=ix) == [])
+
+        # Re-clone of the same host replaces; a second host in the campaign stays.
+        job2 = Path(tempfile.mkdtemp(prefix="spotter-clone-rag2-"))
+        (job2 / "mirror" / "example.com").mkdir(parents=True)
+        (job2 / "mirror" / "example.com" / "index.html").write_text(
+            "<html><body><p>Pat Example is the new CTO after the re-clone.</p></body></html>")
+        result2 = site_rag.index_offline_tree(
+            job2, sketch_id="sk-clone-smoke", start_url="https://example.com/",
+            job_id="sc-2", indexer=ix,
+        )
+        joined = " ".join(h["text"] for h in site_rag.ask_site(
+            "who is the CTO", "sk-clone-smoke", n_results=5, indexer=ix))
+        check("re-cloning the same host drops previous chunks",
+              result2["dropped"] >= 1 and "Pat Example" in joined, joined[:160])
+        check("...and no longer serves the recovered-JS text from the old job",
+              "Privacy Officer of Recovered" not in joined, joined[:160])
+
+        job3 = Path(tempfile.mkdtemp(prefix="spotter-clone-rag3-"))
+        (job3 / "mirror" / "partner.test").mkdir(parents=True)
+        (job3 / "mirror" / "partner.test" / "index.html").write_text(
+            "<html><body><p>Partner Labs builds widgets.</p></body></html>")
+        site_rag.index_offline_tree(
+            job3, sketch_id="sk-clone-smoke", start_url="https://partner.test/",
+            job_id="sc-3", indexer=ix,
+        )
+        partner_hits = site_rag.ask_site("widgets", "sk-clone-smoke", n_results=5, indexer=ix)
+        cto_hits = site_rag.ask_site("Pat Example", "sk-clone-smoke", n_results=5, indexer=ix)
+        check("a second host in the same campaign is kept",
+              any("widgets" in h["text"] for h in partner_hits)
+              and any("Pat Example" in h["text"] for h in cto_hits),
+              str((partner_hits[:1], cto_hits[:1])))
+        shutil.rmtree(job2, ignore_errors=True)
+        shutil.rmtree(job3, ignore_errors=True)
+    finally:
+        shutil.rmtree(job, ignore_errors=True)
+
 
 
 def main() -> int:
@@ -946,7 +1156,9 @@ def main() -> int:
         test_tavily_map_extract_uses_our_ranking,
         test_extract_urls_offdomain_gate,
         test_extract_urls_needs_a_key,
+        test_bilingual_index,
         test_builtin_backend_is_unchanged,
+        test_offline_clone_index,
     ):
         t()
     print()

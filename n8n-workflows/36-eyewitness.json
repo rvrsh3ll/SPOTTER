@@ -1,0 +1,90 @@
+{
+  "name": "36 - EyeWitness",
+  "connections": {
+    "EyeWitness Webhook": {
+      "main": [
+        [
+          {
+            "node": "Run EyeWitness",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run EyeWitness": {
+      "main": [
+        [
+          {
+            "node": "Return EyeWitness",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "e7f8a9b0-0036-0036-0036-ffffffffffff",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "notes": "POST /webhook/eyewitness {action: start|status|cancel, urls, options, campaign_id, job_id, sketch_id, opsec, proxy}. Starts EyeWitness in the eyewitness-api container. One scan at a time, at most 80 http(s) URLs. Respect OPSEC wraps the browser in proxychains with remote DNS because EyeWitness does not apply --proxy-ip to Chromium. On a finished scan, status imports Requests.csv into the campaign sketch as Website nodes and copies screenshots to /screenshots/. File bytes and page source are not returned on this webhook."
+  },
+  "id": "spotter-workflow-36",
+  "tags": [
+    {
+      "name": "SPOTTER"
+    }
+  ],
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "eyewitness",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "e7f8a9b0-0036-0036-0036-000000000001",
+      "name": "EyeWitness Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "spotter-eyewitness"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "python",
+        "pythonCode": "import sys, os, json, urllib.request, urllib.error\nsys.path.insert(0, \"/data/scripts\")\n\ndef _run():\n    item = _items[0].get(\"json\", {}) if _items else {}\n    body = item.get(\"body\", item) if isinstance(item.get(\"body\"), dict) else item\n    if not isinstance(body, dict):\n        body = {}\n\n    action = str(body.get(\"action\") or \"start\").lower()\n    api = (os.environ.get(\"EYEWITNESS_API_URL\") or \"http://eyewitness-api:7053\").rstrip(\"/\")\n    data_root = os.environ.get(\"EYEWITNESS_DATA\") or \"/data/eyewitness\"\n    shots = os.environ.get(\"SPOTTER_SCREENSHOTS_DIR\") or \"/data/screenshots\"\n\n    def _as_dict(value, fallback):\n        return value if isinstance(value, dict) else dict(fallback)\n\n    def _reply(obj, **extra):\n        out = _as_dict(obj, {\"ok\": False, \"error\": \"invalid response from eyewitness-api\"})\n        out.update(extra)\n        return [{\"json\": out}]\n\n    def _http(method, path, payload=None, timeout=30):\n        target = api + path\n        try:\n            raw_body = None if payload is None else json.dumps(payload).encode()\n            req = urllib.request.Request(\n                target, data=raw_body, method=method,\n                headers={\"Content-Type\": \"application/json\", \"Accept\": \"application/json\"},\n            )\n            with urllib.request.urlopen(req, timeout=timeout) as resp:\n                parsed = json.loads(resp.read().decode() or \"{}\")\n                if not isinstance(parsed, dict):\n                    parsed = {}\n                parsed.setdefault(\"ok\", True)\n                return resp.status, parsed\n        except urllib.error.HTTPError as exc:\n            try:\n                err = json.loads(exc.read().decode() or \"{}\")\n            except Exception:\n                err = {}\n            if not isinstance(err, dict):\n                err = {}\n            err.setdefault(\"ok\", False)\n            err.setdefault(\"error\", \"HTTP %s from eyewitness-api\" % exc.code)\n            return exc.code, err\n        except Exception as exc:\n            return 0, {\"ok\": False, \"error\": \"eyewitness-api unreachable at %s\" % (repr(exc)[:180],)}\n\n    def _safe(value):\n        text = str(value or \"\")\n        if not text or \"/\" in text or \"\\\\\" in text or \"..\" in text:\n            return \"\"\n        allowed = \"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-\"\n        if any(ch not in allowed for ch in text) or len(text) > 80:\n            return \"\"\n        return text\n\n    if action in (\"start\", \"scan\"):\n        payload = {\n            \"job_id\": str(body.get(\"job_id\") or \"\"),\n            \"campaign_id\": str(body.get(\"campaign_id\") or \"\"),\n            \"urls\": body.get(\"urls\") or [],\n            \"options\": body.get(\"options\") if isinstance(body.get(\"options\"), dict) else {},\n            \"opsec\": body.get(\"opsec\") if isinstance(body.get(\"opsec\"), dict) else {},\n            \"proxy\": body.get(\"proxy\") if isinstance(body.get(\"proxy\"), dict) else {},\n            \"kill_switch\": body.get(\"kill_switch\") is True or (\n                isinstance(body.get(\"opsec\"), dict) and body.get(\"opsec\", {}).get(\"kill_switch\") is True\n            ),\n        }\n        code, data = _http(\"POST\", \"/jobs\", payload, timeout=30)\n        if not isinstance(data, dict):\n            data = {\"ok\": False, \"error\": \"invalid start response\"}\n        data[\"http\"] = code\n        return _reply(data)\n\n    job_id = _safe(body.get(\"job_id\"))\n    if action == \"cancel\":\n        if not job_id:\n            return _reply({\"ok\": False, \"error\": \"job_id required\"})\n        code, data = _http(\"POST\", \"/jobs/%s/cancel\" % job_id, {}, timeout=20)\n        data[\"http\"] = code\n        return _reply(data)\n\n    if action == \"status\":\n        if not job_id:\n            return _reply({\"ok\": False, \"error\": \"job_id required\"})\n        code, data = _http(\"GET\", \"/jobs/%s\" % job_id, timeout=20)\n        if not isinstance(data, dict):\n            data = {\"ok\": False, \"error\": \"invalid status response\"}\n        data[\"http\"] = code\n        sketch = _safe(body.get(\"sketch_id\"))\n        campaign = _safe(data.get(\"campaign_id\") or body.get(\"campaign_id\"))\n        if (\n            data.get(\"status\") == \"done\"\n            and data.get(\"requests_csv\")\n            and not data.get(\"ingested\")\n            and sketch\n            and campaign\n        ):\n            claim_code, claim = _http(\"POST\", \"/jobs/%s/claim-ingest\" % job_id, {}, timeout=20)\n            if claim.get(\"claimed\"):\n                ingested = {\"ok\": False, \"nodes\": 0, \"screenshots\": 0, \"error\": \"\"}\n                try:\n                    import upload_router\n                    import flowsint_client as fc\n                    root = os.path.join(data_root, campaign, job_id, \"out\")\n                    parsed = upload_router.parse_eyewitness_directory(\n                        root, sketch_id=sketch, screenshots_dir=shots,\n                        context=\"EyeWitness scan from the Active tab\",\n                    )\n                    nodes = parsed.get(\"nodes\") or []\n                    edges = parsed.get(\"edges\") or []\n                    report = parsed.get(\"report\") if isinstance(parsed.get(\"report\"), dict) else {}\n                    if nodes:\n                        imported = fc.batch_import(nodes, edges, sketch_id=sketch)\n                        ingested = {\n                            \"ok\": True,\n                            \"nodes\": int(imported.get(\"nodes_created\") or 0),\n                            \"screenshots\": int(report.get(\"with_screenshot\") or 0),\n                            \"error\": \"\",\n                        }\n                        errs = imported.get(\"errors\") or parsed.get(\"errors\") or []\n                        if errs:\n                            ingested[\"error\"] = str(errs[0])[:300]\n                            if ingested[\"nodes\"] == 0:\n                                ingested[\"ok\"] = False\n                    else:\n                        ingested[\"error\"] = str((parsed.get(\"errors\") or [\"no websites parsed\"])[0])[:300]\n                except Exception as exc:\n                    ingested = {\"ok\": False, \"nodes\": 0, \"screenshots\": 0,\n                                \"error\": repr(exc)[:200]}\n                _http(\"POST\", \"/jobs/%s/ingested\" % job_id, {\"ingested\": ingested}, timeout=20)\n                data[\"ingested\"] = ingested\n            elif claim_code == 0:\n                data[\"warnings\"] = list(data.get(\"warnings\") or []) + [claim.get(\"error\") or \"ingest claim failed\"]\n        return _reply(data)\n\n    return _reply({\"ok\": False, \"error\": \"unknown action\"})\n\ntry:\n    return _run()\nexcept Exception as exc:\n    return [{\"json\": {\"ok\": False, \"error\": \"eyewitness workflow failed: %s\" % (repr(exc)[:200],)}}]\n"
+      },
+      "id": "e7f8a9b0-0036-0036-0036-000000000002",
+      "name": "Run EyeWitness",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}"
+      },
+      "id": "e7f8a9b0-0036-0036-0036-000000000003",
+      "name": "Return EyeWitness",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        480,
+        0
+      ]
+    }
+  ]
+}

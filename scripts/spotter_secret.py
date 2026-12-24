@@ -10,7 +10,7 @@ Stdlib only -- run it directly, no virtualenv needed:
 
     scripts/spotter_secret.py list
     scripts/spotter_secret.py set SHODAN_API_KEY
-    scripts/spotter_secret.py set CENSYS_API_KEY --tier vendors
+    scripts/spotter_secret.py set CENSYS_API_ID --tier vendors
     scripts/spotter_secret.py get FLARE_API_KEY
     scripts/spotter_secret.py rm SLACK_WEBHOOK_URL
     scripts/spotter_secret.py edit vendors
@@ -171,6 +171,10 @@ def cmd_set(args) -> int:
             return _fail("values did not match; nothing written")
     if not value:
         return _fail("empty value; nothing written")
+    if key == "FOFA_API_KEY":
+        value = se.normalize_fofa_key(value)
+        if not value:
+            return _fail("empty value; nothing written")
 
     path = se.set_value(key, value, tier=tier)
     print(f"wrote {key} -> {os.path.relpath(path, se.REPO)}")

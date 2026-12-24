@@ -197,10 +197,9 @@ class HHClient:
         self.requested_mode = requested
         self.mode = self._resolve_mode(requested)
 
-        self.proxy_url = (proxy_url or "").strip()
-        self.proxies = (
-            {"http": self.proxy_url, "https": self.proxy_url} if self.proxy_url else None
-        )
+        from spotter_proxy import coerce_remote_dns, module_proxies
+        self.proxy_url = coerce_remote_dns((proxy_url or "").strip())
+        self.proxies = module_proxies("HH", self.proxy_url)
         # The operator's opsec UA wins on the scrape path only if they set one;
         # the API path has its own mandatory header with a different format.
         self.user_agent = (user_agent or "").strip()
@@ -248,8 +247,23 @@ class HHClient:
         if msg not in self.errors:
             self.errors.append(msg)
 
+    def _disabled_reason(self) -> str:
+        cached = getattr(self, "_hh_disabled", None)
+        if cached is not None:
+            return cached
+        try:
+            import spotter_settings as _st
+            cached = _st.module_skip_reason("HH_ENABLED")
+        except Exception:
+            cached = ""
+        self._hh_disabled = cached
+        return cached
+
     def _get(self, url: str, headers: Dict[str, str], params: Optional[dict] = None) -> requests.Response:
         """One HTTP GET, budgeted, proxied, and fail-closed on proxy failure."""
+        why = self._disabled_reason()
+        if why:
+            raise HHError(why)
         if self.budget_exhausted():
             raise HHError("hh.ru budget exhausted (request or time cap reached)")
         self._requests_made += 1
@@ -314,6 +328,9 @@ class HHClient:
         return ua
 
     def _ensure_token(self) -> str:
+        why = self._disabled_reason()
+        if why:
+            raise HHError(why)
         if self._token:
             return self._token
         if self.app_token:
@@ -932,6 +949,29 @@ class HHClient:
                     out["details"].append(d)
             except HHError as e:
                 self._note(str(e))
+        try:
+            import spotter_translate as st
+            if out.get("profile"):
+                st.translate_fields(out["profile"],
+                                    ["description", "address", "area"],
+                                    for_ingest=True)
+                _inds = [str(x) for x in (out["profile"].get("industries") or []) if x]
+                _tr_inds = []
+                for _ind in _inds[:4]:
+                    _r = st.translate_text(_ind, for_ingest=True)
+                    _tr_inds.append(str(_r.get("translated") or _ind))
+                    if _r.get("source_lang"):
+                        out["profile"].setdefault("source_lang", _r["source_lang"])
+                if _tr_inds and _tr_inds != _inds[:len(_tr_inds)]:
+                    out["profile"]["industries_translated"] = _tr_inds
+            for v in out.get("vacancies") or []:
+                st.translate_fields(v, ["title", "department", "area"],
+                                    for_ingest=True)
+            for d in out.get("details") or []:
+                st.translate_fields(d, ["description", "title", "department"],
+                                    for_ingest=True)
+        except Exception:
+            pass
         return out
 
     @staticmethod

@@ -297,10 +297,9 @@ class TavilyClient:
 
         self.depth = self._resolve_depth(search_depth)
 
-        self.proxy_url = (proxy_url or "").strip()
-        self.proxies = (
-            {"http": self.proxy_url, "https": self.proxy_url} if self.proxy_url else None
-        )
+        from spotter_proxy import coerce_remote_dns, module_proxies
+        self.proxy_url = coerce_remote_dns((proxy_url or "").strip())
+        self.proxies = module_proxies("TAVILY", self.proxy_url)
 
         # `or` chains would treat 0 as "unset". TAVILY_MAX_SEARCHES=0 is
         # documented as disabling the provider, and TAVILY_MAX_CREDITS=0 as
@@ -423,6 +422,16 @@ class TavilyClient:
     # ── transport ─────────────────────────────────────────────────────────────
 
     def _post_once(self, url: str, payload: dict, headers: dict) -> requests.Response:
+        cached = getattr(self, "_tavily_disabled", None)
+        if cached is None:
+            try:
+                import spotter_settings as _st
+                cached = _st.module_skip_reason("TAVILY_ENABLED")
+            except Exception:
+                cached = ""
+            self._tavily_disabled = cached
+        if cached:
+            raise TavilyError(cached)
         try:
             r = requests.post(url, json=payload, headers=headers,
                               timeout=self.timeout, proxies=self.proxies, stream=True)

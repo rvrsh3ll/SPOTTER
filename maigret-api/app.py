@@ -34,6 +34,20 @@ from flask import Flask, jsonify, request
 
 app = Flask(__name__)
 
+
+def _coerce_remote_dns(url: str) -> str:
+    """socks5:// resolves DNS on this host. socks5h:// resolves it at the proxy.
+
+    Kept in step with scripts/spotter_proxy.coerce_remote_dns. This image does
+    not mount that module.
+    """
+    raw = (url or "").strip()
+    if raw.lower().startswith("socks5://"):
+        return "socks5h://" + raw[len("socks5://"):]
+    if raw.lower().startswith("socks4://"):
+        return "socks4a://" + raw[len("socks4://"):]
+    return raw
+
 # Upper bound on the URLs one /extract call will fetch: the raw profile URL plus
 # whatever API-endpoint variants socid-extractor's url_mutations produce for it.
 # GitHub yields 2 (api.github.com/users/X and .../social_accounts); most sites
@@ -189,6 +203,27 @@ def health():
     return jsonify({"status": "ok"})
 
 
+def _refuse_unproxied_kill_switch(body, proxy_url):
+    """409 when the kill switch is on and this call would leave directly.
+
+    A proxy URL that is set is still used as-is. This only closes the empty
+    proxy, which is the path that would otherwise talk to the internet from
+    this container. A missing flag stays off.
+    """
+    if not isinstance(body, dict):
+        return None
+    armed = body.get("kill_switch") is True
+    if not armed:
+        opsec = body.get("opsec")
+        armed = isinstance(opsec, dict) and opsec.get("kill_switch") is True
+    if not armed or proxy_url:
+        return None
+    return jsonify({
+        "error": "Kill switch is on and no proxy is established",
+        "blocked": True,
+    }), 409
+
+
 @app.post("/search")
 def search():
     body      = request.get_json(force=True, silent=True) or {}
@@ -203,7 +238,10 @@ def search():
     # the global top-sites sweep never reaches. Callers pass ONE region per call
     # and merge the results themselves, which keeps this endpoint stateless.
     tags      = (body.get("tags") or "").strip()
-    proxy_url = (body.get("proxy_url") or "").strip()
+    proxy_url = _coerce_remote_dns(body.get("proxy_url") or "")
+    blocked = _refuse_unproxied_kill_switch(body, proxy_url)
+    if blocked:
+        return blocked
     # No Maigret CLI flag sets the User-Agent, so a user_agent in the body is
     # accepted and ignored here. /extract does honour it.
 
@@ -238,8 +276,25 @@ def search():
             return jsonify({"error": f"Subprocess error: {exc}"}), 500
 
         # Locate the produced report (filename derives from a sanitised username).
-        matches = sorted(glob.glob(os.path.join(tmpdir, "report_*_simple.json")))
-        if not matches:
+        # Maigret may write multiple reports: one for the requested username and
+        # additional ones for any extracted IDs (e.g. an OK.ru numeric user ID).
+        # The extracted-ID reports are often empty or near-empty, and their
+        # filenames (e.g. report_31073078859_simple.json) sort before the
+        # username report alphabetically.  Pick the username report first; fall
+        # back to the largest non-empty file if no exact match exists.
+        import re as _re
+        _safe_uname = _re.sub(r'[^\w\-.]', '_', username)
+        all_reports = glob.glob(os.path.join(tmpdir, "report_*_simple.json"))
+        username_report = os.path.join(tmpdir, f"report_{_safe_uname}_simple.json")
+        if os.path.isfile(username_report):
+            chosen = username_report
+        else:
+            # Fall back to the largest non-empty report (skip the extracted-ID ones).
+            non_empty = [(os.path.getsize(p), p) for p in all_reports
+                         if os.path.getsize(p) > 2]
+            non_empty.sort(reverse=True)
+            chosen = non_empty[0][1] if non_empty else (all_reports[0] if all_reports else None)
+        if not chosen:
             return jsonify({
                 "error":  "Maigret produced no output file",
                 "stderr": proc.stderr[-2000:],
@@ -247,7 +302,7 @@ def search():
             }), 500
 
         try:
-            with open(matches[0]) as fh:
+            with open(chosen) as fh:
                 report = json.load(fh)
         except json.JSONDecodeError as exc:
             return jsonify({"error": f"JSON parse error: {exc}"}), 500
@@ -278,7 +333,10 @@ def extract():
         return jsonify({"error": "url required"}), 400
 
     timeout    = max(3, int(body.get("timeout", 15)))
-    proxy_url  = (body.get("proxy_url") or "").strip()
+    proxy_url  = _coerce_remote_dns(body.get("proxy_url") or "")
+    blocked = _refuse_unproxied_kill_switch(body, proxy_url)
+    if blocked:
+        return blocked
     user_agent = (body.get("user_agent") or "").strip()[:256]
     cookies    = (body.get("cookies") or "").strip()
 

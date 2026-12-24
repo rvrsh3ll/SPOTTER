@@ -1,15 +1,19 @@
 """Egress control-plane sidecar for the SPOTTER Infrastructure tab.
 
-Three things live here, all reached under /tunnel/ (the only prefix nginx routes
+Four things live here, all reached under /tunnel/ (the only prefix nginx routes
 to this service, and the only one the API token gate covers):
 
   * /tunnel/*         a single managed SSH SOCKS5 tunnel
   * /tunnel/tor/*     a single managed Tor client, with per-country entry/exit
-                      node selection
+                      node selection and SIGNAL NEWNYM circuit rotation
   * /tunnel/egress    "what does the world see" — fetches an IP-reflection
                       service through a given proxy with a given User-Agent, so
                       the operator can confirm the egress identity BEFORE
                       running an enrichment sweep
+  * /tunnel/media     one https image, fetched through the campaign proxy.
+                      Any signed-in operator may call it. It is not an open
+                      proxy: https only, a public host, an image response, and
+                      it refuses to connect when no campaign proxy was supplied.
 
 Everything is deliberately single-instance: one SSH tunnel, one Tor process. An
 operator who is unsure which of three proxies a scan actually used has no opsec
@@ -34,8 +38,9 @@ import threading
 import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urljoin, urlsplit
 
-from flask import Flask, jsonify, request
+from flask import Flask, Response, jsonify, request
 
 app = Flask(__name__)
 
@@ -88,6 +93,10 @@ _TOR_GEOIP6 = (os.environ.get("TOR_GEOIP6_FILE") or "/usr/share/tor/geoip6").str
 _TOR_RUN_AS = (os.environ.get("TOR_RUN_AS") or "debian-tor").strip()
 _TOR_MAX_COUNTRIES = int(os.environ.get("TOR_MAX_COUNTRIES") or "24")
 _TOR_STARTUP_TIMEOUT = float(os.environ.get("TOR_STARTUP_TIMEOUT") or "20")
+# Tor itself rate-limits SIGNAL NEWNYM to once per 10s; requesting faster is
+# accepted and then silently delayed, which looks like "the button did nothing".
+_TOR_NEWNYM_MIN_INTERVAL = float(os.environ.get("TOR_NEWNYM_MIN_INTERVAL") or "10")
+_TOR_CONTROL_TIMEOUT = float(os.environ.get("TOR_CONTROL_TIMEOUT") or "5")
 # Reachable from the other containers on the compose network, and from nothing
 # else: the port is never published to the host. Override only to widen it to a
 # different private range.
@@ -136,6 +145,27 @@ _EGRESS_BUDGET = float(os.environ.get("EGRESS_TOTAL_BUDGET") or "22")
 # with no parseable IP in it.
 _EGRESS_FALLBACK_UA = (os.environ.get("EGRESS_FALLBACK_UA") or "curl/8.5.0").strip()
 
+# Dossier photos. The browser must not fetch Gravatar or LinkedIn itself.
+# This path is the only non-admin POST: nginx still injects the tunnel token,
+# and the handler refuses to connect unless the body names a campaign proxy.
+_OPERATOR_MEDIA_PATH = "/tunnel/media"
+_MEDIA_MAX_BYTES = 2 * 1024 * 1024
+_MEDIA_MAX_URL = 2048
+_MEDIA_MAX_HOPS = 4
+_MEDIA_TIMEOUT = float(os.environ.get("TUNNEL_MEDIA_TIMEOUT") or "15")
+_MEDIA_TYPES = frozenset({
+    "image/jpeg", "image/png", "image/gif", "image/webp", "image/avif",
+})
+_MEDIA_REDIRECTS = frozenset({301, 302, 303, 307, 308})
+# A dossier fetch with no operator User-Agent must not announce itself as curl.
+_MEDIA_DEFAULT_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+)
+_INTERNAL_HOST_SUFFIXES = (
+    ".local", ".internal", ".localhost", ".arpa", ".localdomain",
+)
+
 _lock = threading.Lock()
 _state: Dict[str, Any] = {
     "id": "",
@@ -170,6 +200,15 @@ def _extract_supplied_api_token() -> str:
     return ""
 
 
+def _is_admin_request() -> bool:
+    """True when nginx stamped X-Spotter-Admin=1 from the auth subrequest.
+
+    proxy_set_header overwrites any client-supplied value, so this is only
+    trustworthy for requests that arrived through the dashboard proxy.
+    """
+    return (request.headers.get("X-Spotter-Admin") or "").strip() == "1"
+
+
 @app.before_request
 def _enforce_api_token() -> Any:
     # Health endpoint remains open for container healthchecks.
@@ -199,6 +238,26 @@ def _enforce_api_token() -> Any:
             401,
             "unauthorized",
         )
+
+    # Writes (start/stop/egress/key upload) are administrator-only. Reads stay
+    # open so any signed-in operator can see tunnel/Tor status.
+    #
+    # /tunnel/media is the exception. A dossier photo has to be fetched for
+    # every signed-in operator, not only an administrator. The token check
+    # above still applies. The handler itself refuses to be an open proxy.
+    #
+    # This used to live in nginx as `if ($spotter_admin != "1") { return 403; }`
+    # on /infra/tunnel/. That if runs in the rewrite phase, BEFORE auth_request,
+    # so $spotter_admin was always empty and every POST 403'd — including for
+    # real admins (Tor start failed with a bare HTML 403). Enforcing here runs
+    # after nginx has stamped X-Spotter-Admin from the completed auth subrequest.
+    if request.method not in ("GET", "HEAD", "OPTIONS") and not _is_admin_request():
+        if not (request.method == "POST" and request.path.rstrip("/") == _OPERATOR_MEDIA_PATH):
+            return _error_json(
+                "Tunnel control writes require an administrator account",
+                403,
+                "forbidden",
+            )
     return None
 
 
@@ -587,6 +646,8 @@ _tor_state: Dict[str, Any] = {
     "error": "",
     "last_log": "",
     "torrc_path": "",
+    "last_newnym_at": 0.0,
+    "newnym_busy": False,
 }
 
 _BOOTSTRAP_RE = re.compile(r"Bootstrapped\s+(\d{1,3})%")
@@ -621,6 +682,8 @@ def _tor_reset_nolock(preserve_error: bool = False) -> None:
             "error": err,
             "last_log": log,
             "torrc_path": "",
+            "last_newnym_at": 0.0,
+            "newnym_busy": False,
         }
     )
 
@@ -694,6 +757,12 @@ def _tor_write_torrc(socks_port: int, entry: List[str], exit_: List[str], strict
         "# Generated by SPOTTER ssh-tunnel-api. Rewritten on every Tor start.",
         f"SocksPort {_BIND_HOST}:{socks_port}",
         f"DataDirectory {data_dir}",
+        # Unix socket, not a TCP ControlPort: the controller is this process,
+        # and a port would be one more thing to keep off the compose network.
+        f"ControlSocket {os.path.join(data_dir, 'control')}",
+        "CookieAuthentication 1",
+        f"CookieAuthFile {os.path.join(data_dir, 'control_auth_cookie')}",
+        "CookieAuthFileGroupReadable 1",
         "ClientOnly 1",
         "AvoidDiskWrites 1",
         "Log notice stdout",
@@ -746,7 +815,7 @@ def _tor_log_pump(proc: subprocess.Popen) -> None:
                     _tor_state["bootstrap"] = max(0, min(100, int(m.group(1))))
                 except ValueError:
                     pass
-            if "[warn]" in line or "[err]" in line or m:
+            if "[warn]" in line or "[err]" in line or m or "NEWNYM" in line:
                 _tor_state["last_log"] = line[:400]
     try:
         stream.close()
@@ -781,6 +850,243 @@ def _tor_public_nolock() -> Dict[str, Any]:
         "error": _tor_state.get("error", ""),
         "last_log": _tor_state.get("last_log", ""),
     }
+
+
+def _tor_control_socket_path() -> str:
+    return os.path.join(_TOR_DATA_DIR, "data", "control")
+
+
+def _tor_cookie_path() -> str:
+    return os.path.join(_TOR_DATA_DIR, "data", "control_auth_cookie")
+
+
+def _tor_unlink_stale_control() -> None:
+    """Tor will not replace a leftover control socket from a previous process."""
+    path = _tor_control_socket_path()
+    try:
+        if os.path.exists(path):
+            os.unlink(path)
+    except OSError:
+        pass
+
+
+def _tor_control_read_reply(rfile) -> Tuple[int, List[str]]:
+    """Read one Tor control reply (250 OK / 250- / 250+ … '.')."""
+    lines: List[str] = []
+    while True:
+        raw = rfile.readline()
+        if not raw:
+            raise ConnectionError("Tor control connection closed")
+        line = raw.decode("utf-8", "replace").rstrip("\r\n")
+        if len(line) < 4 or not line[:3].isdigit():
+            raise RuntimeError(f"malformed Tor control reply: {line[:80]!r}")
+        code = int(line[:3])
+        sep = line[3]
+        rest = line[4:]
+        if sep == " ":
+            lines.append(rest)
+            return code, lines
+        if sep == "-":
+            lines.append(rest)
+            continue
+        if sep == "+":
+            lines.append(rest)
+            while True:
+                draw = rfile.readline()
+                if not draw:
+                    raise ConnectionError("Tor control connection closed")
+                data = draw.decode("utf-8", "replace").rstrip("\r\n")
+                if data == ".":
+                    break
+                lines.append(data)
+            continue
+        raise RuntimeError(f"malformed Tor control separator in {line[:80]!r}")
+
+
+def _tor_control(commands: List[str], timeout: float = 0.0) -> Tuple[List[Tuple[int, List[str]]], str]:
+    """Run commands on the local Tor ControlSocket.
+
+    Each command yields a (status_code, lines) pair. AUTHENTICATE is added
+    automatically and stripped from the result. On transport or auth failure
+    the list is empty and error is set.
+    """
+    sock_path = _tor_control_socket_path()
+    cookie_path = _tor_cookie_path()
+    try:
+        with open(cookie_path, "rb") as fh:
+            cookie = fh.read()
+    except OSError as exc:
+        return [], f"Could not read Tor control cookie ({cookie_path}): {exc}"
+    if not cookie:
+        return [], "Tor control cookie is empty — the ControlSocket may not be up yet"
+
+    wait = timeout if timeout > 0 else _TOR_CONTROL_TIMEOUT
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(max(1.0, wait))
+    try:
+        sock.connect(sock_path)
+    except OSError as exc:
+        sock.close()
+        return [], f"Tor control socket is not reachable: {exc}"
+
+    rfile = sock.makefile("rwb", buffering=0)
+    results: List[Tuple[int, List[str]]] = []
+    try:
+        for cmd in [f"AUTHENTICATE {cookie.hex()}"] + [c.strip() for c in commands] + ["QUIT"]:
+            rfile.write((cmd + "\r\n").encode("ascii"))
+            rfile.flush()
+            code, lines = _tor_control_read_reply(rfile)
+            if cmd.startswith("AUTHENTICATE") and code != 250:
+                return [], "Tor control authentication failed: " + " ".join(lines)[:240]
+            if cmd == "QUIT":
+                break
+            if not cmd.startswith("AUTHENTICATE"):
+                results.append((code, lines))
+        return results, ""
+    except (OSError, ConnectionError, RuntimeError) as exc:
+        return [], f"Tor control protocol error: {exc}"
+    finally:
+        try:
+            rfile.close()
+        except Exception:
+            pass
+        try:
+            sock.close()
+        except Exception:
+            pass
+
+
+def _parse_general_circuit(line: str) -> Optional[Tuple[str, str]]:
+    """Return (circuit_id, short_exit_fp) for a BUILT PURPOSE=GENERAL circuit."""
+    text = line.strip()
+    if text.startswith("circuit-status="):
+        text = text[len("circuit-status="):]
+    if not text:
+        return None
+    parts = text.split()
+    if len(parts) < 3 or parts[1] != "BUILT":
+        return None
+    if "PURPOSE=GENERAL" not in text:
+        return None
+    flags = ""
+    if "BUILD_FLAGS=" in text:
+        flags = text.split("BUILD_FLAGS=", 1)[1].split()[0]
+    if "IS_INTERNAL" in flags:
+        return None
+    last = parts[2].split(",")[-1].lstrip("$")
+    fp = re.split(r"[~=]", last, 1)[0]
+    if not fp:
+        return None
+    return parts[0], fp[:8].upper()
+
+
+def _tor_circuit_snapshot() -> Tuple[set, str]:
+    replies, err = _tor_control(["GETINFO circuit-status"])
+    if err or not replies or replies[0][0] != 250:
+        return set(), ""
+    ids: set = set()
+    exit_fp = ""
+    for line in replies[0][1]:
+        parsed = _parse_general_circuit(line)
+        if parsed:
+            cid, fp = parsed
+            ids.add(cid)
+            exit_fp = fp
+    return ids, exit_fp
+
+
+def _tor_control_connectable() -> bool:
+    path = _tor_control_socket_path()
+    cookie = _tor_cookie_path()
+    if not os.path.exists(path) or not os.path.exists(cookie):
+        return False
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(0.6)
+    try:
+        sock.connect(path)
+        return True
+    except OSError:
+        return False
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
+def _tor_ensure_control() -> str:
+    """Make sure the running Tor has a reachable ControlSocket.
+
+    A process started before ControlSocket was in the torrc will not have one
+    until the config is reloaded. Rewriting the torrc and SIGHUP is enough in
+    that case; a leftover socket from a crash is unlinked first. If that still
+    does not produce a socket, the operator has to Stop + Start.
+    """
+    if _tor_control_connectable():
+        return ""
+
+    with _tor_lock:
+        socks_port = int(_tor_state.get("socks_port") or _TOR_SOCKS_PORT)
+        entry = list(_tor_state.get("entry_countries") or [])
+        exit_ = list(_tor_state.get("exit_countries") or [])
+        strict = bool(_tor_state.get("strict_nodes"))
+        proc = _tor_state.get("proc")
+        try:
+            torrc_path = _tor_write_torrc(socks_port, entry, exit_, strict)
+            _tor_state["torrc_path"] = torrc_path
+        except OSError as exc:
+            return f"Could not rewrite torrc for ControlSocket: {exc}"
+
+    _tor_unlink_stale_control()
+    if proc is None or not hasattr(proc, "send_signal"):
+        return (
+            "Tor control socket is not reachable. Stop and Start Tor so the "
+            "managed client opens its ControlSocket."
+        )
+    try:
+        proc.send_signal(signal.SIGHUP)
+    except (ProcessLookupError, OSError) as exc:
+        return f"Could not reload Tor config (SIGHUP): {exc}"
+
+    deadline = time.time() + 4.0
+    while time.time() < deadline:
+        if _tor_control_connectable():
+            return ""
+        time.sleep(0.2)
+    return (
+        "Tor did not open its control socket after a config reload. "
+        "Stop and Start Tor, then retry New TOR Circuit."
+    )
+
+
+def _tor_signal_newnym() -> Tuple[Dict[str, Any], str]:
+    """SIGNAL NEWNYM and wait briefly for a new PURPOSE=GENERAL circuit."""
+    before_ids, before_exit = _tor_circuit_snapshot()
+    replies, err = _tor_control(["SIGNAL NEWNYM"])
+    if err:
+        return {}, err
+    if not replies:
+        return {}, "Tor control returned no reply to SIGNAL NEWNYM"
+    code, lines = replies[0]
+    if code != 250:
+        return {}, "SIGNAL NEWNYM rejected: " + " ".join(lines)[:240]
+
+    deadline = time.time() + 4.0
+    circuits_ready = False
+    exit_fp = before_exit
+    while time.time() < deadline:
+        ids, exit_fp = _tor_circuit_snapshot()
+        if ids - before_ids:
+            circuits_ready = True
+            break
+        time.sleep(0.35)
+
+    return {
+        "newnym": True,
+        "circuits_ready": circuits_ready,
+        "exit_fingerprint": exit_fp,
+        "cooldown_seconds": int(_TOR_NEWNYM_MIN_INTERVAL),
+    }, ""
 
 
 # ── country catalogue ────────────────────────────────────────────────────────
@@ -953,6 +1259,7 @@ def tor_start() -> Any:
             return _error_json(_tor_state["error"], 500, "torrc_failed")
 
         try:
+            _tor_unlink_stale_control()
             proc = subprocess.Popen(
                 [binary, "-f", torrc_path],
                 stdout=subprocess.PIPE,
@@ -1013,6 +1320,77 @@ def tor_stop() -> Any:
             _terminate_pid(pid)
         _tor_reset_nolock()
         return jsonify({"ok": True, "running": False, "tor": None, "error": ""})
+
+
+@app.post("/tunnel/tor/newnym")
+def tor_newnym() -> Any:
+    """Ask the running Tor client for a fresh circuit (SIGNAL NEWNYM).
+
+    New SOCKS connections get a new exit; streams that are already open keep
+    the circuit they were built on. The Infrastructure tab rechecks egress
+    after this returns so the operator can confirm the IP a sweep will present.
+    """
+    with _tor_lock:
+        if not _tor_running_nolock():
+            return _error_json(
+                "Tor is not running. Start it before requesting a new circuit.",
+                409,
+                "not_running",
+            )
+        bootstrap = int(_tor_state.get("bootstrap") or 0)
+        if bootstrap < 100:
+            return _error_json(
+                f"Tor is still building circuits ({bootstrap}%). "
+                "Wait until the status bar shows circuits ready.",
+                409,
+                "not_bootstrapped",
+            )
+        if _tor_state.get("newnym_busy"):
+            return _error_json(
+                "A new-circuit request is already in progress.",
+                409,
+                "newnym_busy",
+            )
+        last = float(_tor_state.get("last_newnym_at") or 0.0)
+        remaining = _TOR_NEWNYM_MIN_INTERVAL - (time.time() - last)
+        if last and remaining > 0:
+            retry_after = max(1, int(remaining + 0.999))
+            return (
+                jsonify(
+                    {
+                        "ok": False,
+                        "code": "newnym_cooldown",
+                        "error": (
+                            "Tor rate-limits new circuits to once every "
+                            f"{int(_TOR_NEWNYM_MIN_INTERVAL)}s. Retry in {retry_after}s."
+                        ),
+                        "retry_after_seconds": retry_after,
+                        "running": True,
+                    }
+                ),
+                429,
+            )
+        _tor_state["newnym_busy"] = True
+
+    try:
+        err = _tor_ensure_control()
+        if err:
+            return _error_json(err, 503, "control_unavailable")
+        payload, err = _tor_signal_newnym()
+        if err:
+            return _error_json(err, 502, "newnym_failed")
+        with _tor_lock:
+            _tor_state["last_newnym_at"] = time.time()
+            _tor_state["last_log"] = "SIGNAL NEWNYM accepted"
+            body = _tor_public_nolock()
+        body.update(payload)
+        body["ok"] = True
+        body["error"] = ""
+        return jsonify(body)
+    finally:
+        with _tor_lock:
+            _tor_state["newnym_busy"] = False
+
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -1111,6 +1489,124 @@ def _normalise_geo(payload: Any) -> Dict[str, Any]:
     return geo
 
 
+_geoip_rows_cache: Dict[Any, List[Tuple[int, int, str]]] = {}
+
+
+def _geoip_rows(path: str, v6: bool) -> List[Tuple[int, int, str]]:
+    """Tor geoip rows as (start, end, cc), sorted. Empty when the file is absent."""
+    if not path or not os.path.exists(path):
+        return []
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return []
+    key = (path, mtime, v6)
+    cached = _geoip_rows_cache.get(key)
+    if cached is not None:
+        return cached
+    rows: List[Tuple[int, int, str]] = []
+    base = 16 if v6 else 10
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.split(",")
+                if len(parts) < 3:
+                    continue
+                try:
+                    start = int(parts[0], base)
+                    end = int(parts[1], base)
+                except ValueError:
+                    continue
+                cc = parts[2].strip().lower()
+                if len(cc) == 2 and cc != "??":
+                    rows.append((start, end, cc))
+    except OSError:
+        return []
+    rows.sort()
+    _geoip_rows_cache.clear()
+    _geoip_rows_cache[key] = rows
+    return rows
+
+
+def _tor_geoip_cc(ip: str) -> str:
+    """Country code from the Tor geoip file shipped in this image, or ''."""
+    try:
+        addr = ipaddress.ip_address((ip or "").strip())
+    except ValueError:
+        return ""
+    v6 = addr.version == 6
+    rows = _geoip_rows(_TOR_GEOIP6 if v6 else _TOR_GEOIP, v6)
+    key = int(addr)
+    lo, hi = 0, len(rows)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        start, end, cc = rows[mid]
+        if key < start:
+            hi = mid
+        elif key > end:
+            lo = mid + 1
+        else:
+            return cc
+    return ""
+
+
+def _exit_countries(spec: Any) -> List[str]:
+    if not isinstance(spec, dict):
+        return []
+    tor = spec.get("tor")
+    if not isinstance(tor, dict):
+        return []
+    raw = tor.get("exit_countries") or []
+    if isinstance(raw, str):
+        raw = [part for part in raw.replace(" ", ",").split(",") if part.strip()]
+    if not isinstance(raw, list):
+        return []
+    return [str(code).strip().lower() for code in raw if str(code or "").strip()]
+
+
+def _apply_tor_geo(ip: str, geo: Dict[str, Any], via: str, spec: Any) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Prefer Tor's own geoip over a vendor that mis-places the exit.
+
+    A vendor can call an exit in the pinned country something else and the
+    strip then looks like StrictNodes failed. When the two disagree, city and
+    region from the vendor are dropped. `exit_outside_pin` is set only from
+    the Tor country, and only when the profile named an exit set.
+    """
+    extra: Dict[str, Any] = {
+        "geo_authority": "vendor" if geo else "",
+        "geo_disagreement": False,
+        "exit_outside_pin": False,
+        "pin_error": "",
+    }
+    if via != "Tor" or not ip:
+        return geo, extra
+    cc = _tor_geoip_cc(ip)
+    if not cc:
+        return geo, extra
+    geo = dict(geo or {})
+    vendor_cc = str(geo.get("country_code") or "").strip().lower()
+    vendor_name = str(geo.get("country") or "").strip().lower()
+    tor_name = _ISO3166.get(cc, cc.upper()).lower()
+    disagree = bool(vendor_cc and vendor_cc != cc) or bool(vendor_name and vendor_name != tor_name)
+    if disagree:
+        for field in ("city", "region", "latitude", "longitude", "timezone"):
+            geo.pop(field, None)
+        extra["geo_disagreement"] = True
+    geo["country_code"] = cc.upper()
+    geo["country"] = _ISO3166.get(cc, cc.upper())
+    extra["geo_authority"] = "tor-geoip"
+    pins = _exit_countries(spec)
+    if pins and cc not in pins:
+        extra["exit_outside_pin"] = True
+        extra["pin_error"] = (
+            f"Tor geoip places this exit in {cc.upper()}, outside the pinned ExitNodes"
+        )
+    return geo, extra
+
+
 def _ip_from_payload(payload: Any) -> str:
     if isinstance(payload, dict):
         flat = _flatten_one_level(payload)
@@ -1172,11 +1668,67 @@ def _proxy_from_spec(spec: Any) -> Tuple[Optional[Dict[str, str]], str, str]:
             # socks5h: resolve DNS at the proxy, never locally. A local lookup
             # leaks the query to the host resolver and defeats the point of Tor.
             url = f"socks5h://{auth}{host}:{port}"
-        elif not url.startswith("socks5"):
+        elif not url.lower().startswith("socks5"):
             return None, "", "socks_url must be a socks5:// or socks5h:// URL"
+        # socks5:// resolves the target on this host. socks5h:// resolves it
+        # inside Tor. An explicit URL must not be able to opt back into the leak.
+        if url.lower().startswith("socks5://"):
+            url = "socks5h://" + url[len("socks5://"):]
         return {"http": url, "https": url}, ("Tor" if ptype == "tor" else "SOCKS5 proxy"), ""
 
     return None, "", f"unsupported proxy type '{ptype}'"
+
+
+def _proxy_socket_open(proxy_url: str, timeout: float = 1.5) -> bool:
+    """True when the proxy itself accepts TCP. Does not contact the target."""
+    raw = (proxy_url or "").strip()
+    if not raw:
+        return False
+    parts = urlsplit(raw if "://" in raw else "//" + raw)
+    host = parts.hostname
+    if not host:
+        return False
+    port = parts.port
+    if not port:
+        scheme = (parts.scheme or "").lower()
+        port = 443 if scheme == "https" else (8080 if scheme == "http" else 1080)
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _kill_switch_block_reason(data: Any, proxies: Optional[Dict[str, str]]) -> str:
+    """Empty when the egress check may run. Otherwise the lookup must not start."""
+    if not isinstance(data, dict) or data.get("kill_switch") is not True:
+        return ""
+    if not proxies:
+        return "Kill switch is on and no proxy is established. No lookup was attempted."
+    sample = next((str(v) for v in proxies.values() if v), "")
+    if not _proxy_socket_open(sample):
+        return "Kill switch is on and the proxy is not accepting connections. No lookup was attempted."
+    return ""
+
+
+def _egress_blocked(reason: str) -> Any:
+    return jsonify(
+        {
+            "ok": False,
+            "blocked": True,
+            "error": reason,
+            "ip": "",
+            "geo": {},
+            "via": "blocked",
+            "proxied": False,
+            "source": "",
+            "geo_source": "",
+            "user_agent": "",
+            "elapsed_ms": 0,
+            "checked_at": int(time.time()),
+            "errors": [reason],
+        }
+    )
 
 
 @app.post("/tunnel/egress")
@@ -1196,6 +1748,9 @@ def egress_check() -> Any:
     proxies, via, err = _proxy_from_spec(data.get("proxy"))
     if err:
         return _error_json(err, 400, "invalid_request")
+    blocked = _kill_switch_block_reason(data, proxies)
+    if blocked:
+        return _egress_blocked(blocked)
 
     user_agent = str(data.get("user_agent") or "").strip()[:512]
     try:
@@ -1281,6 +1836,13 @@ def egress_check() -> Any:
         except Exception as exc:
             errors.append(f"geo lookup: {type(exc).__name__}: {str(exc)[:180]}")
 
+    spec = data.get("proxy") if isinstance(data.get("proxy"), dict) else {}
+    geo, tor_geo = _apply_tor_geo(ip, geo, via, spec)
+    if tor_geo.get("geo_authority") == "tor-geoip":
+        geo_source = geo_source or "tor-geoip"
+    if tor_geo.get("exit_outside_pin") and tor_geo.get("pin_error"):
+        errors.append(str(tor_geo["pin_error"]))
+
     return jsonify(
         {
             # ok:false here is HTTP 200 on purpose — the check ran, it just
@@ -1292,6 +1854,10 @@ def egress_check() -> Any:
             "geo": geo,
             "via": via,
             "proxied": proxies is not None,
+            "geo_authority": tor_geo.get("geo_authority") or "",
+            "geo_disagreement": bool(tor_geo.get("geo_disagreement")),
+            "exit_outside_pin": bool(tor_geo.get("exit_outside_pin")),
+            "pin_error": tor_geo.get("pin_error") or "",
             "source": source,
             "geo_source": geo_source,
             "user_agent": ua_used,
@@ -1300,6 +1866,206 @@ def egress_check() -> Any:
             "errors": errors,
         }
     )
+
+
+def _resp_header(resp: Any, name: str) -> str:
+    headers = getattr(resp, "headers", None) or {}
+    getter = getattr(headers, "get", None)
+    if not callable(getter):
+        return ""
+    for key in (name, name.lower(), name.title()):
+        val = getter(key)
+        if val:
+            return str(val).strip()
+    return ""
+
+
+def _ip_literal_blocked(host: str) -> bool:
+    """True when host is an IP that must not be fetched, or is not an IP."""
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    mapped = getattr(addr, "ipv4_mapped", None)
+    if mapped is not None:
+        addr = mapped
+    # is_global is True for multicast, so that has to be rejected on its own.
+    if addr.is_multicast or addr.is_reserved or addr.is_unspecified:
+        return True
+    return not addr.is_global
+
+
+def _media_host_blocked(host: str) -> bool:
+    h = (host or "").strip().lower().rstrip(".")
+    if not h or h in ("localhost", "localhost.localdomain"):
+        return True
+    if any(h.endswith(suffix) for suffix in _INTERNAL_HOST_SUFFIXES):
+        return True
+    try:
+        ipaddress.ip_address(h)
+    except ValueError:
+        # A single-label name has no public suffix. Do not look it up here:
+        # the lookup itself would leave this host.
+        return "." not in h
+    return _ip_literal_blocked(h)
+
+
+def _media_url_problem(url: str) -> str:
+    """Empty when url is an https URL on a public host. Never resolves DNS."""
+    if not isinstance(url, str):
+        return "image URL is not allowed"
+    if any(c in url for c in ("\r", "\n", "\x00")):
+        return "image URL is not allowed"
+    raw = url.strip()
+    if not raw or len(raw) > _MEDIA_MAX_URL:
+        return "image URL is not allowed"
+    parts = urlsplit(raw)
+    if parts.scheme.lower() != "https":
+        return "image URL is not allowed"
+    if parts.username or parts.password or "@" in (parts.netloc or ""):
+        return "image URL is not allowed"
+    host = parts.hostname or ""
+    if _media_host_blocked(host):
+        return "image URL is not allowed"
+    try:
+        port = parts.port
+    except ValueError:
+        return "image URL is not allowed"
+    if port is not None and not (1 <= port <= 65535):
+        return "image URL is not allowed"
+    return ""
+
+
+def _media_user_agent(value: Any) -> str:
+    ua = str(value or "").replace("\x00", "").strip()
+    if any(c in ua for c in ("\r", "\n")):
+        ua = ""
+    ua = ua[:512]
+    return ua or _MEDIA_DEFAULT_UA
+
+
+def _media_read(resp: Any) -> Tuple[Optional[bytes], str]:
+    limit = _MEDIA_MAX_BYTES
+    cl = _resp_header(resp, "Content-Length")
+    if cl:
+        try:
+            if int(cl) > limit:
+                return None, "oversize"
+        except ValueError:
+            pass
+    chunks: List[bytes] = []
+    total = 0
+    for chunk in resp.iter_content(chunk_size=65536):
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > limit:
+            return None, "oversize"
+        chunks.append(chunk)
+    return b"".join(chunks), ""
+
+
+@app.post(_OPERATOR_MEDIA_PATH)
+def tunnel_media() -> Any:
+    """Fetch one image through the campaign proxy and return the bytes.
+
+    Fail closed. No proxy, a private or internal host, a non-image, or an
+    upstream error becomes a generic status and the browser shows initials.
+    The target URL is not written to the log and is not copied into the response.
+    """
+    data = request.get_json(force=True, silent=True) or {}
+    raw_url = data.get("url")
+    if _media_url_problem(raw_url if isinstance(raw_url, str) else ""):
+        return _error_json("image URL is not allowed", 400, "invalid_request")
+
+    proxies, _via, err = _proxy_from_spec(data.get("proxy"))
+    if err or not proxies:
+        return _error_json("campaign proxy is required", 400, "invalid_request")
+
+    try:
+        import requests  # noqa: WPS433 — same lazy import as /tunnel/egress
+    except ImportError:
+        return _error_json(
+            "requests is not installed in this container. Rebuild the ssh-tunnel-api image.",
+            501,
+            "requests_unavailable",
+        )
+
+    # trust_env=False so a container HTTP_PROXY cannot turn "no proxy" into a
+    # direct-looking fetch, and cannot add a second hop beside the one we set.
+    sess = requests.Session()
+    sess.trust_env = False
+    ua = _media_user_agent(data.get("user_agent"))
+    headers = {
+        "User-Agent": ua,
+        "Accept": "image/avif,image/webp,image/png,image/jpeg,image/gif",
+    }
+    timeout = min(20.0, max(2.0, _MEDIA_TIMEOUT))
+    current = str(raw_url).strip()
+    resp = None
+    try:
+        for hop in range(_MEDIA_MAX_HOPS):
+            if _media_url_problem(current):
+                return _error_json("image URL is not allowed", 400, "invalid_request")
+            try:
+                resp = sess.get(
+                    current,
+                    headers=headers,
+                    proxies=proxies,
+                    timeout=timeout,
+                    allow_redirects=False,
+                    stream=True,
+                )
+            except Exception:
+                return _error_json("image host did not return an image", 502, "upstream_error")
+            status = int(getattr(resp, "status_code", 0) or 0)
+            if status in _MEDIA_REDIRECTS:
+                loc = _resp_header(resp, "Location")
+                resp.close()
+                resp = None
+                if not loc or hop == _MEDIA_MAX_HOPS - 1:
+                    return _error_json(
+                        "image host did not return an image", 502, "upstream_error"
+                    )
+                current = urljoin(current, loc)
+                continue
+            if status != 200:
+                resp.close()
+                resp = None
+                return _error_json(
+                    "image host did not return an image", 502, "upstream_error"
+                )
+            ctype = _resp_header(resp, "Content-Type").split(";", 1)[0].strip().lower()
+            if ctype not in _MEDIA_TYPES:
+                resp.close()
+                resp = None
+                return _error_json("response was not an image", 415, "not_image")
+            body, why = _media_read(resp)
+            resp.close()
+            resp = None
+            if why == "oversize":
+                return _error_json("image is larger than 2 MiB", 413, "too_large")
+            if not body:
+                return _error_json(
+                    "image host did not return an image", 502, "upstream_error"
+                )
+            return Response(
+                body,
+                status=200,
+                mimetype=ctype,
+                headers={
+                    "Cache-Control": "private, no-store",
+                    "X-Content-Type-Options": "nosniff",
+                    "Referrer-Policy": "no-referrer",
+                },
+            )
+        return _error_json("image host did not return an image", 502, "upstream_error")
+    finally:
+        if resp is not None:
+            try:
+                resp.close()
+            except Exception:
+                pass
 
 
 @app.get("/health")
@@ -1493,22 +2259,16 @@ def tunnel_keys() -> Any:
 
 
 # ── Key upload ───────────────────────────────────────────────────────────────
-# Writes are admin-only. nginx stamps X-Spotter-Admin onto every /infra/tunnel/
-# request from the auth subrequest (frontend/nginx.conf) and proxy_set_header
-# OVERWRITES whatever the client sent, so the header is exactly as trustworthy
-# as the session gate in front of it — which is the same thing the rest of this
-# service already relies on. It is never read from a request that did not come
-# through that gate, because n8n and the sidecars have no host port.
+# Writes are admin-only. The before_request gate already refuses non-admin
+# POSTs/DELETEs using X-Spotter-Admin (stamped by nginx after auth_request;
+# proxy_set_header overwrites any client value). The per-route checks below
+# are defence in depth for key management specifically.
 _KEY_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-
-
-def _is_admin_request() -> bool:
-    return (request.headers.get("X-Spotter-Admin") or "").strip() == "1"
 
 
 def _forbidden() -> Any:
     return _error_json(
-        "Key management requires an administrator account",
+        "Tunnel control writes require an administrator account",
         403,
         "forbidden",
     )
