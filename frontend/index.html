@@ -1201,6 +1201,18 @@ a.aclone-b-dl { text-decoration:none; display:inline-block; flex-shrink:0; margi
   .aclone-b-list { border-right:none; border-bottom:1px solid var(--border); max-height:40vh; }
   .aclone-b-filter { margin-left:0; width:100%; }
 }
+#bucket-browser-modal {
+  position: fixed; inset: 0;
+  background: rgba(13,15,22,.88); backdrop-filter: blur(2px);
+  display: flex; align-items: center; justify-content: center;
+  z-index: 210;
+}
+#bucket-browser-modal.hidden { display: none; }
+#bucket-browser-modal .ilm-inner {
+  width: min(1080px, 96vw); max-height: 90vh;
+  background: transparent; border: none; box-shadow: none;
+}
+#bucket-browser-modal .aclone-browser { margin: 0; }
 .aclone-sev-high, .aclone-sev-critical { color:var(--warn); }
 .aclone-sev-medium { color:var(--data); }
 
@@ -3273,6 +3285,13 @@ ROE: No destructive actions. C2 callbacks limited to business hours. Notify clie
     <div class="ilm-footer">
       <button class="btn" type="button" onclick="acloneCloseSource()">Close</button>
     </div>
+  </div>
+</div>
+
+<div id="bucket-browser-modal" class="hidden" role="dialog" aria-modal="true" aria-label="Browse open bucket"
+     tabindex="-1" onclick="if(event.target===this)bucketClose()">
+  <div class="ilm-inner">
+    <div id="bucket-browser"></div>
   </div>
 </div>
 
@@ -18913,6 +18932,552 @@ async function acloneOpenFiles(id) {
   }
 }
 
+/* Open-bucket browser. Anonymous listing only: the API builds the storage
+   URL itself and will not fetch an arbitrary host. The session token stays
+   out of the address bar. A download or an image preview mints a short grant
+   so that click still carries the proxy and the kill switch. */
+const _bucketTargets = new Map();
+let _bucketTurnOpen = false;
+const _bucketTurnIds = new Set();
+let _bucketBrowse = null;
+
+function bucketSlim(rec) {
+  const out = {};
+  ['provider', 'service', 'bucket', 'endpoint', 'url', 'region', 'asset', 'hostname'].forEach(function (key) {
+    if (!rec || rec[key] == null) return;
+    const text = String(rec[key]).trim().slice(0, 400);
+    if (text) out[key] = text;
+  });
+  return out;
+}
+
+function bucketRemember(slim) {
+  if (!_bucketTurnOpen) {
+    _bucketTurnOpen = true;
+    _bucketTurnIds.clear();
+    setTimeout(function () {
+      _bucketTurnOpen = false;
+      while (_bucketTargets.size > 400) {
+        let dropped = false;
+        for (const id of _bucketTargets.keys()) {
+          if (_bucketTurnIds.has(id)) continue;
+          _bucketTargets.delete(id);
+          dropped = true;
+          break;
+        }
+        if (!dropped) break;
+      }
+    }, 0);
+  }
+  const fingerprint = JSON.stringify(slim);
+  for (const [id, rec] of _bucketTargets) {
+    if (JSON.stringify(rec) === fingerprint) {
+      _bucketTargets.delete(id);
+      _bucketTargets.set(id, rec);
+      _bucketTurnIds.add(id);
+      return id;
+    }
+  }
+  const id = 'bk' + Math.random().toString(36).slice(2, 12);
+  _bucketTargets.set(id, slim);
+  _bucketTurnIds.add(id);
+  return id;
+}
+
+function bucketBrowseBtn(rec) {
+  const slim = bucketSlim(rec);
+  if (!slim.bucket && !slim.endpoint && !slim.url && !slim.asset && !slim.hostname) return '';
+  const id = bucketRemember(slim);
+  return ' <button type="button" class="btn" style="font-size:8px;padding:1px 6px;margin-left:6px;"'
+    + ' data-bucket-id="' + esc(id) + '"'
+    + ' onclick="event.stopPropagation();bucketOpenFrom(this)">Browse</button>';
+}
+
+function bucketOpenFrom(btn) {
+  const id = (btn && btn.getAttribute('data-bucket-id')) || '';
+  const rec = _bucketTargets.get(id);
+  if (!rec) {
+    toast('That bucket is no longer on this card. Refresh the view and try again.', 'err');
+    return;
+  }
+  bucketOpen(rec);
+}
+
+function bucketEgressDenied() {
+  if (!infraKillSwitchOn()) return '';
+  const est = infraProxyEstablished();
+  if (est.ok) return '';
+  return 'Kill switch is on. ' + est.reason + '. This request was not sent.';
+}
+
+async function bucketFetch(path, body) {
+  const denied = bucketEgressDenied();
+  if (denied) {
+    const err = new Error(denied);
+    err.blocked = true;
+    throw err;
+  }
+  let resp;
+  try {
+    resp = await fetch(path, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify(withInfraPayload(body || {})),
+    });
+  } catch (e) {
+    if (e && e.blocked) throw e;
+    throw new Error('Bucket browser is not reachable.');
+  }
+  if (resp.status === 401) {
+    redirectToLogin();
+    throw new Error('sign in required');
+  }
+  const raw = await resp.text();
+  let data = null;
+  try { data = raw ? JSON.parse(raw) : {}; } catch (e) { data = null; }
+  if (!data || typeof data !== 'object') {
+    if (resp.status === 404 || resp.status === 502 || resp.status === 503) {
+      throw new Error('Bucket browser is not running. Rebuild bucket-browser-api and recreate spotter-ui.');
+    }
+    throw new Error('Bucket browser returned an unexpected response.');
+  }
+  if (!resp.ok || data.ok === false) {
+    const err = new Error(data.error ? String(data.error) : ('Bucket browser returned HTTP ' + resp.status));
+    err.status = resp.status;
+    throw err;
+  }
+  return data;
+}
+
+function bucketHint(st) {
+  let via = 'Anonymous access only.';
+  if (st && st.via === 'proxy') via = 'Listing through the configured proxy. Anonymous access only.';
+  else if (st && st.via === 'direct') via = 'No proxy is set, so this listing leaves from the SPOTTER host.';
+  return via + ' File text is shown as text. Secret-shaped strings in the preview are masked. Downloads are capped at 200 MB.';
+}
+
+function bucketClose() {
+  const st = _bucketBrowse;
+  const token = st && st.token;
+  _bucketBrowse = null;
+  const host = document.getElementById('bucket-browser');
+  if (host) host.replaceChildren();
+  const modal = document.getElementById('bucket-browser-modal');
+  if (modal) modal.classList.add('hidden');
+  if (token) bucketFetch('/bucket-browse/close', { token: token }).catch(function () {});
+}
+
+async function bucketOpen(rec) {
+  const denied = bucketEgressDenied();
+  if (denied) { toast(denied, 'err'); return; }
+  const prev = _bucketBrowse;
+  if (prev && prev.token) {
+    const old = prev.token;
+    prev.token = '';
+    bucketFetch('/bucket-browse/close', { token: old }).catch(function () {});
+  }
+  _bucketBrowse = {
+    rec: rec, token: '', label: '', via: '', prefix: '', entries: [],
+    continuation: '', truncated: false, filter: '', preview: null,
+    loading: true, error: '', seq: 0, previewSeq: 0,
+  };
+  const modal = document.getElementById('bucket-browser-modal');
+  if (modal) {
+    modal.classList.remove('hidden');
+    try { modal.focus(); } catch (e) {}
+  }
+  bucketEnsureShell();
+  await bucketStart();
+}
+
+async function bucketStart() {
+  const st = _bucketBrowse;
+  if (!st) return;
+  const seq = (st.seq || 0) + 1;
+  st.seq = seq;
+  st.loading = true;
+  st.error = '';
+  bucketEnsureShell();
+  try {
+    const data = await bucketFetch('/bucket-browse/session', { bucket: st.rec });
+    if (_bucketBrowse !== st || st.seq !== seq) return;
+    st.token = data.token || '';
+    st.label = data.label || '';
+    st.via = data.via || '';
+    if (!st.token) {
+      st.loading = false;
+      st.error = 'The bucket browser did not open a session.';
+      bucketEnsureShell();
+      return;
+    }
+    bucketEnsureShell();
+    await bucketLoad('');
+  } catch (e) {
+    if (_bucketBrowse !== st || st.seq !== seq) return;
+    st.loading = false;
+    st.error = (e && e.message) ? e.message : 'Could not open this bucket.';
+    if (e && e.blocked) toast(st.error, 'err');
+    bucketEnsureShell();
+  }
+}
+
+async function bucketLoad(prefix, continuation) {
+  const st = _bucketBrowse;
+  if (!st || !st.token) return;
+  const seq = (st.seq || 0) + 1;
+  st.seq = seq;
+  const nextPrefix = prefix == null ? st.prefix : String(prefix);
+  const more = !!continuation && nextPrefix === st.prefix;
+  if (!more) {
+    st.prefix = nextPrefix;
+    st.entries = [];
+    st.continuation = '';
+    st.filter = '';
+    const filter = document.querySelector('#bucket-browser .aclone-b-filter');
+    if (filter) filter.value = '';
+  }
+  st.loading = !more;
+  st.error = '';
+  bucketEnsureShell();
+  try {
+    const data = await bucketFetch('/bucket-browse/list', {
+      token: st.token,
+      prefix: st.prefix,
+      continuation: more ? continuation : '',
+    });
+    if (_bucketBrowse !== st || st.seq !== seq) return;
+    const rows = Array.isArray(data.entries) ? data.entries : [];
+    st.entries = more ? (st.entries || []).concat(rows) : rows;
+    st.continuation = data.continuation || '';
+    st.truncated = !!data.truncated;
+    if (data.prefix != null) st.prefix = String(data.prefix);
+    if (data.via) st.via = data.via;
+    if (data.label) st.label = data.label;
+    st.error = '';
+  } catch (e) {
+    if (_bucketBrowse !== st || st.seq !== seq) return;
+    st.error = (e && e.message) ? e.message : 'Could not list this folder.';
+    if (!more) st.entries = [];
+  } finally {
+    if (_bucketBrowse === st && st.seq === seq) {
+      st.loading = false;
+      bucketEnsureShell();
+    }
+  }
+}
+
+async function bucketPreview(entry) {
+  const st = _bucketBrowse;
+  if (!st || !st.token || !entry || entry.kind === 'dir') return;
+  const seq = (st.previewSeq || 0) + 1;
+  st.previewSeq = seq;
+  st.preview = { kind: 'loading', path: entry.path, name: entry.name, size: entry.size };
+  bucketEnsureShell();
+  try {
+    if (entry.preview === 'image') {
+      const grant = await bucketFetch('/bucket-browse/grant', { token: st.token, key: entry.path });
+      if (_bucketBrowse !== st || st.previewSeq !== seq) return;
+      st.preview = {
+        kind: 'image', path: entry.path, name: entry.name, size: entry.size, url: grant.url || '',
+      };
+    } else {
+      const data = await bucketFetch('/bucket-browse/preview', { token: st.token, key: entry.path });
+      if (_bucketBrowse !== st || st.previewSeq !== seq) return;
+      if (data.kind === 'image') {
+        const grant = await bucketFetch('/bucket-browse/grant', { token: st.token, key: entry.path });
+        if (_bucketBrowse !== st || st.previewSeq !== seq) return;
+        st.preview = {
+          kind: 'image', path: entry.path, name: entry.name,
+          size: entry.size || data.size || 0, url: grant.url || '',
+        };
+      } else {
+        st.preview = {
+          kind: data.kind || 'file',
+          path: data.path || entry.path,
+          name: data.name || entry.name,
+          size: data.size != null && Number(data.size) !== 0 ? data.size : entry.size,
+          text: data.text || '',
+          truncated: !!data.truncated,
+        };
+      }
+    }
+  } catch (e) {
+    if (_bucketBrowse !== st || st.previewSeq !== seq) return;
+    st.preview = {
+      kind: 'error', path: entry.path, name: entry.name, size: entry.size,
+      error: (e && e.message) ? e.message : 'Could not preview this file.',
+    };
+  }
+  bucketEnsureShell();
+}
+
+async function bucketDownload(entry) {
+  const st = _bucketBrowse;
+  if (!st || !st.token || !entry || !entry.path) return;
+  try {
+    const grant = await bucketFetch('/bucket-browse/grant', { token: st.token, key: entry.path });
+    if (!grant || !grant.url) throw new Error('No download link was returned.');
+    const a = document.createElement('a');
+    const join = grant.url.indexOf('?') === -1 ? '?' : '&';
+    a.href = grant.url + join + 'dl=1';
+    a.rel = 'noopener';
+    a.setAttribute('download', acloneDownloadName(entry.name));
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } catch (e) {
+    toast((e && e.message) ? e.message : 'Could not download this file.', 'err');
+  }
+}
+
+function bucketFiltered() {
+  const st = _bucketBrowse;
+  if (!st) return [];
+  const q = String(st.filter || '').trim().toLowerCase();
+  const rows = st.entries || [];
+  if (!q) return rows;
+  return rows.filter(function (entry) {
+    return String(entry.name || '').toLowerCase().indexOf(q) !== -1;
+  });
+}
+
+function bucketPaintCrumbs() {
+  const host = document.getElementById('bucket-b-crumb');
+  const st = _bucketBrowse;
+  if (!host || !st) return;
+  host.replaceChildren();
+  const parts = st.prefix ? String(st.prefix).split('/').filter(Boolean) : [];
+  const home = document.createElement('button');
+  home.type = 'button';
+  home.className = 'btn';
+  home.textContent = 'Root';
+  home.addEventListener('click', function () { bucketLoad(''); });
+  host.appendChild(home);
+  parts.forEach(function (part, i) {
+    const sep = document.createElement('span');
+    sep.textContent = '/';
+    sep.style.color = 'var(--dim)';
+    host.appendChild(sep);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn';
+    btn.textContent = part;
+    const target = parts.slice(0, i + 1).join('/') + '/';
+    btn.addEventListener('click', function () { bucketLoad(target); });
+    host.appendChild(btn);
+  });
+}
+
+function bucketPaintList() {
+  const list = document.getElementById('bucket-b-list');
+  const st = _bucketBrowse;
+  if (!list || !st) return;
+  list.replaceChildren();
+  if (st.loading) {
+    const p = document.createElement('div');
+    p.className = 'aclone-b-empty';
+    p.textContent = 'Loading…';
+    list.appendChild(p);
+    return;
+  }
+  if (st.error && !(st.entries || []).length) {
+    const p = document.createElement('div');
+    p.className = 'aclone-b-empty';
+    p.textContent = st.error;
+    list.appendChild(p);
+    return;
+  }
+  const rows = bucketFiltered();
+  if (!rows.length) {
+    const p = document.createElement('div');
+    p.className = 'aclone-b-empty';
+    p.textContent = st.filter ? 'No names match that filter.' : 'This folder is empty.';
+    list.appendChild(p);
+    return;
+  }
+  rows.forEach(function (entry) {
+    const row = document.createElement('div');
+    row.className = 'aclone-b-row';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'aclone-b-ent';
+    btn.textContent = entry.kind === 'dir' ? (entry.name + '/') : entry.name;
+    if (st.preview && st.preview.path === entry.path) btn.setAttribute('aria-current', 'true');
+    btn.addEventListener('click', function () {
+      if (entry.kind === 'dir') bucketLoad(entry.path);
+      else bucketPreview(entry);
+    });
+    row.appendChild(btn);
+    if (entry.kind === 'file') {
+      const size = document.createElement('span');
+      size.className = 'aclone-b-size';
+      size.textContent = acloneFormatSize(entry.size);
+      row.appendChild(size);
+      const dl = document.createElement('button');
+      dl.type = 'button';
+      dl.className = 'btn aclone-b-dl';
+      dl.textContent = 'Download';
+      dl.addEventListener('click', function () { bucketDownload(entry); });
+      row.appendChild(dl);
+    }
+    list.appendChild(row);
+  });
+  if (st.continuation) {
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'btn';
+    more.style.margin = '8px';
+    more.textContent = 'Load more';
+    more.addEventListener('click', function () { bucketLoad(st.prefix, st.continuation); });
+    list.appendChild(more);
+  }
+}
+
+function bucketPaintPreview() {
+  const pane = document.getElementById('bucket-b-preview');
+  const st = _bucketBrowse;
+  if (!pane || !st) return;
+  pane.replaceChildren();
+  const preview = st.preview;
+  if (!preview) {
+    const p = document.createElement('div');
+    p.className = 'aclone-b-empty';
+    p.textContent = 'Select a file to preview it, or download it from the list.';
+    pane.appendChild(p);
+    return;
+  }
+  const title = document.createElement('div');
+  title.className = 'aclone-b-title';
+  title.textContent = preview.name || preview.path || 'File';
+  pane.appendChild(title);
+  const meta = document.createElement('div');
+  meta.className = 'aclone-b-hint';
+  if (preview.kind === 'loading') {
+    meta.textContent = 'Loading…';
+    pane.appendChild(meta);
+    return;
+  }
+  if (preview.kind === 'text') {
+    meta.textContent = acloneFormatSize(preview.size)
+      + (preview.truncated ? ' · showing the first 96 KB' : '')
+      + ' · shown as text. Secret-shaped strings in the preview are masked. Download is the stored file.';
+  } else if (preview.kind === 'image') {
+    meta.textContent = acloneFormatSize(preview.size) + ' · image preview. Download is the stored file.';
+  } else if (preview.kind === 'error') {
+    meta.textContent = preview.error || 'Could not preview this file.';
+  } else {
+    meta.textContent = acloneFormatSize(preview.size) + ' · no preview for this file type. Download is the stored file.';
+  }
+  pane.appendChild(meta);
+  if (preview.kind !== 'error' && preview.path) {
+    const dl = document.createElement('button');
+    dl.type = 'button';
+    dl.className = 'btn aclone-b-dl';
+    dl.style.margin = '8px 0 0';
+    dl.textContent = 'Download';
+    dl.addEventListener('click', function () { bucketDownload(preview); });
+    pane.appendChild(dl);
+  }
+  if (preview.kind === 'text') {
+    const pre = document.createElement('pre');
+    pre.className = 'aclone-b-pre';
+    pre.id = 'bucket-b-pre';
+    pre.textContent = preview.text || '';
+    pane.appendChild(pre);
+  } else if (preview.kind === 'image' && preview.url) {
+    const img = document.createElement('img');
+    img.className = 'aclone-b-img';
+    img.alt = preview.name || 'Bucket image';
+    img.addEventListener('error', function () {
+      const fail = document.createElement('div');
+      fail.className = 'aclone-b-empty';
+      fail.textContent = 'Could not load the image. Download the stored file instead.';
+      img.replaceWith(fail);
+    });
+    img.src = preview.url;
+    pane.appendChild(img);
+  }
+}
+
+function bucketEnsureShell() {
+  const host = document.getElementById('bucket-browser');
+  const st = _bucketBrowse;
+  if (!host || !st) return;
+  if (!host.firstChild) {
+    const panel = document.createElement('div');
+    panel.className = 'aclone-browser';
+    const hd = document.createElement('div');
+    hd.className = 'aclone-b-hd';
+    const titles = document.createElement('div');
+    const title = document.createElement('div');
+    title.className = 'aclone-b-title';
+    title.id = 'bucket-b-title';
+    const hint = document.createElement('div');
+    hint.className = 'aclone-b-hint';
+    hint.id = 'bucket-b-hint';
+    titles.appendChild(title);
+    titles.appendChild(hint);
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'btn';
+    close.textContent = 'Close';
+    close.addEventListener('click', bucketClose);
+    hd.appendChild(titles);
+    hd.appendChild(close);
+    panel.appendChild(hd);
+    const bar = document.createElement('div');
+    bar.className = 'aclone-b-bar';
+    const crumb = document.createElement('div');
+    crumb.className = 'aclone-b-crumb';
+    crumb.id = 'bucket-b-crumb';
+    bar.appendChild(crumb);
+    const filter = document.createElement('input');
+    filter.type = 'search';
+    filter.className = 'fi-sm aclone-b-filter';
+    filter.placeholder = 'Filter names';
+    filter.setAttribute('aria-label', 'Filter file names');
+    filter.addEventListener('input', function () {
+      if (!_bucketBrowse) return;
+      _bucketBrowse.filter = filter.value;
+      bucketPaintList();
+    });
+    bar.appendChild(filter);
+    panel.appendChild(bar);
+    const split = document.createElement('div');
+    split.className = 'aclone-b-split';
+    const list = document.createElement('div');
+    list.className = 'aclone-b-list';
+    list.id = 'bucket-b-list';
+    const preview = document.createElement('div');
+    preview.className = 'aclone-b-preview';
+    preview.id = 'bucket-b-preview';
+    split.appendChild(list);
+    split.appendChild(preview);
+    panel.appendChild(split);
+    host.appendChild(panel);
+  }
+  const title = document.getElementById('bucket-b-title');
+  if (title) {
+    title.textContent = st.label
+      || (st.rec && (st.rec.endpoint || st.rec.bucket || st.rec.asset || st.rec.url))
+      || 'Open bucket';
+  }
+  const hint = document.getElementById('bucket-b-hint');
+  if (hint) hint.textContent = bucketHint(st);
+  bucketPaintCrumbs();
+  bucketPaintList();
+  bucketPaintPreview();
+}
+
+document.addEventListener('keydown', function (e) {
+  if (e.key !== 'Escape') return;
+  const modal = document.getElementById('bucket-browser-modal');
+  if (!modal || modal.classList.contains('hidden')) return;
+  e.preventDefault();
+  bucketClose();
+});
+
 function acloneShowFindings(id) {
   const job = acloneGetJobs().find(j => j.id === id);
   const el = document.getElementById('aclone-findings');
@@ -25474,6 +26039,7 @@ function renderDomainRecon(data) {
           &middot; found via ${esc(b.discovery_method || '')}
           ${b.region ? ' &middot; ' + esc(b.region) : ''}
           ${b.url ? ` &middot; <a href="${esc(b.url)}" target="_blank" rel="noopener noreferrer" style="color:var(--data);">open</a>` : ''}
+          ${bucketBrowseBtn(b)}
         </div>
         ${kids}
       </div>`;
@@ -25519,7 +26085,8 @@ function renderDomainRecon(data) {
               + `<span style="color:var(--dim);"> &middot; ${esc((b.provider || '') + '/' + (b.service || ''))}`
               + ` &middot; ${esc(String(b.object_count ?? 0))} objects`
               + ` &middot; via ${esc(b.discovery_method || '—')}</span>`
-              + ((b.sensitive_categories || []).length ? `<span style="color:var(--accent);"> &middot; ${esc((b.sensitive_categories || []).join(', '))}</span>` : ''),
+              + ((b.sensitive_categories || []).length ? `<span style="color:var(--accent);"> &middot; ${esc((b.sensitive_categories || []).join(', '))}</span>` : '')
+              + bucketBrowseBtn(b),
             csv: [String(b.exposure_score ?? ''), `${b.provider || ''}/${b.service || ''}`, b.endpoint || '',
                   String(b.object_count ?? ''), (b.sensitive_categories || []).join(', '),
                   b.discovery_method || '', b.region || '', b.url || ''],
@@ -28221,6 +28788,8 @@ function _tiCloudForTarget(data, target) {
         provider: b.provider || '',
         service: b.service || '',
         url: b.url || '',
+        bucket: b.bucket || '',
+        region: b.region || '',
         exposure_score: b.exposure_score || 0,
         object_count: b.object_count || 0,
         categories: b.sensitive_categories || b.categories || [],
@@ -28791,7 +29360,7 @@ function renderTechIntel(data) {
               ${cloud.map(r => `<tr>
                 <td>${r.url
                       ? `<a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.asset)}</a>`
-                      : esc(r.asset)}</td>
+                      : esc(r.asset)}${bucketBrowseBtn(r)}</td>
                 <td>${esc([r.provider, r.service].filter(Boolean).join(' / ')) || '—'}</td>
                 <td>${Number(r.object_count || 0).toLocaleString()}</td>
                 <td${r.exposure_score >= 60 ? ' style="color:var(--accent);"' : ''}>${r.exposure_score || 0}</td>
@@ -28807,9 +29376,10 @@ function renderTechIntel(data) {
           </table>
          </div>
          <div class="obar" style="margin-top:8px;">
-           <strong>Object names only.</strong> No object body was ever fetched, so a
+           <strong>Object names only.</strong> No object body was fetched during recon, so a
            <em>Sensitive</em> tag means a file was <em>named</em> like a credential
-           store, not that it is one.
+           store, not that it is one. Browse lists the public share through the
+           configured proxy and can download a file.
            ${data.cloud_unattributed
              ? ' Cloud exposure is scored at the asset, not the person: no'
                + ' <code>attack_score</code> includes these numbers.'

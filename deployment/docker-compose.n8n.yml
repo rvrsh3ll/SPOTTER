@@ -391,7 +391,7 @@ services:
       SPOTTER_PROXY_URL: ${SPOTTER_PROXY_URL:-}
       HTTP_PROXY: ${SPOTTER_PROXY_URL:-}
       HTTPS_PROXY: ${SPOTTER_PROXY_URL:-}
-      NO_PROXY: "site-clone-api,eyewitness-api,flowsint-api,flowsint-api-prod,flowsint-neo4j-prod,vllm,llm-gateway,maigret-api,linkedin-api,ssh-tunnel-api,spotter-auth,n8n,spotter-ui,spotter-caddy,titus-api,translate-api,127.0.0.1,localhost,.flowsint_net"
+      NO_PROXY: "site-clone-api,bucket-browser-api,eyewitness-api,flowsint-api,flowsint-api-prod,flowsint-neo4j-prod,vllm,llm-gateway,maigret-api,linkedin-api,ssh-tunnel-api,spotter-auth,n8n,spotter-ui,spotter-caddy,titus-api,translate-api,127.0.0.1,localhost,.flowsint_net"
       FLOWSINT_API_URL: ${FLOWSINT_API_URL:-http://flowsint-api-prod:5001}
       SITE_CLONE_API_URL: ${SITE_CLONE_API_URL:-http://site-clone-api:7052}
       SITE_CLONE_DATA: ${SITE_CLONE_DATA:-/data/clones}

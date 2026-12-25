@@ -109,6 +109,31 @@ services:
       retries: 3
       start_period: 30s
 
+  # ── Open-bucket browser ───────────────────────────────────────────────────
+  # Anonymous list and download for a publicly listable bucket, through the
+  # operator proxy. No host port: nginx proxies /bucket-browse/ and
+  # /bucket-files/ and overwrites X-Spotter-User. scripts/ is bind-mounted;
+  # app.py is in the image, so a route change needs a rebuild.
+  bucket-browser-api:
+    build:
+      context: ${SPOTTER_HOME}/bucket-browser-api
+    container_name: spotter-bucket-browser
+    restart: unless-stopped
+    networks:
+      - flowsint_net
+    environment:
+      - SPOTTER_SCRIPTS_DIR=/data/scripts
+      - BUCKET_BROWSER_PORT=7054
+    volumes:
+      - ${SPOTTER_SCRIPTS_DIR:-${SPOTTER_HOME}/scripts}:/data/scripts:ro
+    healthcheck:
+      test: ["CMD", "python3", "-c",
+             "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7054/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
   # ── Titus credential-scanner sidecar ──────────────────────────────────────
   # Wraps the Titus binary (github.com/praetorian-inc/titus) behind a thin
   # FastAPI endpoint.  n8n workflow 11 calls POST /scan with a multipart file

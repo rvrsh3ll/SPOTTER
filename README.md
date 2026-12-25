@@ -1525,7 +1525,7 @@ curl -sk -X POST https://spotter.localhost:5443/webhook/domain-recon \
 Findings land on the existing `CloudAsset` nodes (`access`, `public`, `listable`,
 `object_count`, `exposure_score`, `sensitive_categories`, `sample_objects`,
 `discovery_method`), so the Prompt tab, the Live Analysis tab's Security Analysis attack surface, and dossier
-exports pick them up with no extra wiring. Object **contents are never downloaded**.
+exports pick them up with no extra wiring. The recon run records object names only and does not download bodies. On a listable bucket, Domain Recon and Tech Intel offer **Browse**: an anonymous listing through the campaign proxy, a secret-scrubbed text preview, and a download. HTML, JavaScript, and SVG are attachments, not pages the dashboard runs.
 
 Two independent sources, either of which can run alone:
 

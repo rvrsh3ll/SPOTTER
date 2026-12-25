@@ -70,7 +70,7 @@ _SCHEME_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*):(.*)$", re.DOTALL)
 # still stay off the campaign proxy, or a call to the Tor client itself would
 # be sent back into Tor.
 _DEFAULT_NO_PROXY = (
-    "site-clone-api,flowsint-api,flowsint-api-prod,flowsint-neo4j-prod,vllm,"
+    "site-clone-api,bucket-browser-api,flowsint-api,flowsint-api-prod,flowsint-neo4j-prod,vllm,"
     "llm-gateway,maigret-api,linkedin-api,ssh-tunnel-api,spotter-auth,n8n,"
     "spotter-ui,spotter-caddy,127.0.0.1,localhost,.flowsint_net"
 )
